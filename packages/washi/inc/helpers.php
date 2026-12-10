@@ -85,6 +85,18 @@ if (!function_exists('h')) {
     }
 }
 
+if (!function_exists('js')) {
+    /**
+     * `<script>` の中に PHP の値を書く: `const rows = <?= js($rows) ?>;`（配列・Entity・文字列・数値・null）。
+     * 値に `</script>` や `<!--` が入っていてもタグが閉じない（< > & ' " を \u 形式にする）。素の json_encode() は閉じる。
+     * HTML の属性値（onclick・data-*）に入れるときは `h(js($v))`（属性はまず HTML として読まれるため）
+     */
+    function js(mixed $value): string
+    {
+        return json_encode($value, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    }
+}
+
 if (!function_exists('url')) {
     function url(string $path = '/', array $query = []): string { return App::current()->url($path, $query); }
 }

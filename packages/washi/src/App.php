@@ -320,6 +320,7 @@ class App
             } elseif (($closed = $this->maintenanceResponse($request)) !== null) {
                 $response = $closed;
             } else {
+                $this->rejectTooLarge($request);
                 if ($this->config['auto_migrate']) $this->migrate();
                 [$handler, $params] = $this->resolve($request);
                 $result = $handler->run($request, $params, $this->middleware);
@@ -359,6 +360,21 @@ class App
         if (!$list->isEmpty() && $list->allows($this->clientIp($request))) return null;
         $message = trim((string)@file_get_contents($flag)) ?: 'ただいまメンテナンス中です。しばらくしてからアクセスしてください。';
         return $this->errorBody(503, $message, $request);
+    }
+
+    /**
+     * 送信が post_max_size を超えると、PHP は $_POST も $_FILES も空にして渡す。そのままだと CSRF の 419「期限切れ」や
+     * 「未入力です」に化けて原因が分からないので、ページを動かす前に 413 にする（画面は views/_error.413.php で変えられる）。
+     * 1 ファイルだけが upload_max_filesize を超えたときは $_POST が残るので対象外（`$r->file()->error()` で分かる）
+     */
+    private function rejectTooLarge(Request $request): void
+    {
+        if (!$request->isWrite()) return;
+        $limit = UploadedFile::iniBytes((string)ini_get('post_max_size'));
+        $length = (int)($request->server['CONTENT_LENGTH'] ?? $request->server['HTTP_CONTENT_LENGTH'] ?? 0);
+        if ($limit <= 0 || $length <= $limit) return;
+        $size = UploadedFile::formatBytes($limit);
+        throw new HttpException(413, "送信したデータが大きすぎます（上限 {$size}）。ファイルを小さくするか数を減らして、もう一度お試しください。");
     }
 
     /**

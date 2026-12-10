@@ -176,6 +176,46 @@ printf '<?php\nreturn fn() => implode(" ", [asset("/css/app.css"), asset("/css/a
 V="$(stat -c %Y "$ROOT/examples/notes/public/css/app.css")"
 check "asset(): mtime version"         "/css/app.css?v=$V /css/app.css?a=1&v=$V /css/none.css https://cdn.example/x.js" "$(curl -s $B/zz_asset)"
 rm -f "$P/zz_asset.php"
+# js(): <script> 内に値を書いても </script> で閉じない。属性値は h(js()) で HTML として読まれても壊れない
+cat > "$P/zz_js.php" <<'PHP'
+<?php
+return fn() => '<script>const v = ' . js(['t' => "</script><b>&'\"", 'n' => 1, 'u' => '和']) . ';</script><i data-v="' . h(js("a\"b")) . '">';
+PHP
+JS="$(curl -s $B/zz_js)"
+check "js(): tag and quotes escaped"   'const v = {"t":"\u003C\/script\u003E\u003Cb\u003E\u0026\u0027\u0022","n":1,"u":"和"};</script>' "$JS"
+check "js(): attribute via h()"        'data-v="&quot;a\u0022b&quot;"' "$JS"
+rm -f "$P/zz_js.php"
+# $r->file() は UploadedFile。画像の判定は中身で、保存名はランダム、実行されうる拡張子は保存しない
+cat > "$P/zz_up.php" <<'PHP'
+<?php
+return function (Washi\Request $r) {
+    $f = $r->file('f');
+    $out = ['none' => $f === null, 'many' => array_map(fn($x) => $x->name, $r->files('m'))];
+    if (!$f) return $out;
+    $types = $r->str('types') !== '' ? explode(',', $r->str('types')) : ['jpg', 'png', 'gif', 'webp'];
+    $ext = $r->str('ext') !== '' ? explode(',', $r->str('ext')) : [];
+    $out += ['err' => $f->error($r->int('max'), $ext), 'img' => $f->imageError($r->int('max'), $types), 'type' => $f->imageType()];
+    if ($r->str('dir') !== '') {
+        try { $out['stored'] = $f->store($r->str('dir'), prefix: 'c1-'); } catch (RuntimeException $e) { $out['stored'] = 'refused'; }
+    }
+    return $out;
+};
+PHP
+U="$TMP/up"; mkdir -p "$U/in"
+php -r 'file_put_contents($argv[1], base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="));' "$U/in/a.png"
+echo 'not an image' > "$U/in/fake.png"; echo '<?php echo 1;' > "$U/in/shell.php"; : > "$U/in/empty.csv"
+UP="$(curl -s -F "f=@$U/in/a.png" -F "dir=$U/out" $B/zz_up)"
+check "upload: real png accepted"      '"err":null,"img":null,"type":"png"' "$UP"
+check "upload: stored with random name" "1"                          "$(grep -cE '"stored":"c1-[0-9a-f]{16}\.png"' <<< "$UP")"
+check "upload: file moved to dir"      "1"                           "$(ls "$U/out" 2>/dev/null | grep -c '^c1-.*\.png$')"
+check "upload: fake png rejected"      '"img":"JPEG・PNG・GIF・WebP の画像を選んでください。"' "$(curl -s -F "f=@$U/in/fake.png" $B/zz_up)"
+check "upload: allowed image types"    '"img":"JPEG・WebP の画像を選んでください。"' "$(curl -s -F "f=@$U/in/a.png" -F types=jpg,webp $B/zz_up)"
+check "upload: .php never stored"      '"stored":"refused"'          "$(curl -s -F "f=@$U/in/shell.php" -F "dir=$U/out" $B/zz_up)"
+check "upload: extension list"         '"err":"csv・xlsx のファイルを選んでください。"' "$(curl -s -F "f=@$U/in/a.png" -F ext=csv,xlsx $B/zz_up)"
+check "upload: max bytes"              '"err":"ファイルは 1KB 以下にしてください。"' "$(curl -s -F "f=@$U/in/fake.png" -F max=5 $B/zz_up)"
+check "upload: empty file"             '"err":"ファイルが空です。"'   "$(curl -s -F "f=@$U/in/empty.csv" $B/zz_up)"
+check "upload: none chosen → null"     '"none":true'                 "$(curl -s -F 'x=1' $B/zz_up)"
+check "upload: files() for name[]"     '"many":["a.png","fake.png"]' "$(curl -s -F "m[]=@$U/in/a.png" -F "m[]=@$U/in/fake.png" $B/zz_up)"
 
 # ->throttle(): 送信元 + URL ごとに数え、超えたら 429 + Retry-After。by: で入力値ごとに分かれる
 rm -rf "$ROOT/examples/notes/storage/cache/throttle"
@@ -214,6 +254,18 @@ check "asset(): subdirectory prefix"   "/notes/public/css/app.css?v="  "$(curl -
 rm -f "$ROOT/examples/notes/pages/zz_asset.php"
 check "session cookie path = basePath" "path=/notes/public/"       "$(curl -s -i http://127.0.0.1:8573/notes/public/notes/new | grep -i '^Set-Cookie: washi_sid')"
 stop 8573
+
+# post_max_size を超えた送信は PHP が $_POST を空にする。CSRF の 419 に化けさせず 413 と上限を伝える
+serve 8575 "$ROOT/examples/notes" -d post_max_size=4K -d upload_max_filesize=1K -t public public/index.php
+BIG="$(head -c 6000 /dev/zero | tr '\0' 'a')"; B=http://127.0.0.1:8575
+head -c 2000 /dev/zero > "$U/in/big.png"
+check "upload over upload_max_filesize" '"img":"画像は 1KB 以下にしてください。"' "$(curl -s -F "f=@$U/in/big.png" $B/zz_up)"
+rm -f "$P/zz_up.php"
+check "post too large → 413"           "413"                         "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d "title=$BIG" $B/notes/new)"
+check "413 tells the limit"            "上限 4KB"                     "$(curl -s -X POST -d "title=$BIG" $B/notes/new)"
+check "413 JSON when Accept json"      '"status":413'                "$(curl -s -H 'Accept: application/json' -X POST -d "title=$BIG" $B/notes/new)"
+check "small post still 419 (no token)" "419"                        "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'title=x' $B/notes/new)"
+stop 8575
 
 # SESSION_IDLE / SESSION_LIFETIME: 期限を過ぎたらセッションを捨てて新しい ID（中身は空、Session::expired() が true）
 P="$ROOT/examples/notes/pages"; K="$TMP/ttl"

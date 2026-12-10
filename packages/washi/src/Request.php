@@ -136,11 +136,16 @@ class Request
     public function bool(string $key, bool $default = false): bool  { return Cast::asBool($this->input($key), $default); }
     public function arr(string $key, array $default = []): array    { return Cast::asArray($this->input($key), $default); }
 
-    /** @return array{name:string,type:string,tmp_name:string,error:int,size:int}|null */
-    public function file(string $key): ?array
+    /** 送られた 1 ファイル（UploadedFile）。選ばれていなければ null。確かめ方・保存の仕方は UploadedFile */
+    public function file(string $key): ?UploadedFile
     {
-        $f = $this->files[$key] ?? null;
-        return (is_array($f) && ($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) ? $f : null;
+        return UploadedFile::from($this->files[$key] ?? null);
+    }
+
+    /** `name="photos[]"` の複数ファイル。選ばれた分だけ @return list<UploadedFile> */
+    public function files(string $key): array
+    {
+        return UploadedFile::many($this->files[$key] ?? null);
     }
 
     public function cookie(string $key, ?string $default = null): ?string

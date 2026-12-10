@@ -45,7 +45,7 @@
 | ハンドラ | クロージャ引数の自動解決（URL パラメータを名前→位置で束縛、`int`/`float` 検証、`Request` 型注入、`...$rest` で残り全部）。pages の余りセグメントを使い切らなければ 404 | `Handler` |
 | ミドルウェア | `fn(Request, Closure $next)` 形式（`$next()` は常に `Response` を返す）。グローバル `$app->use()`、フォルダ単位 `pages/admin/_access.php`、ハンドラ単位 `->use()`、PHP Attribute `#[RequireAuth]` も可 | `Handler`, `App`, `Middleware/*` |
 | 組み込みミドルウェア | `->auth()` 未ログインをログイン画面へ、`->guest()`、`->roles('admin')`、`->csrf()`、`->ipAllowlist()` whitelist.txt に無い送信元を 403、`->throttle(5, 900, by: 'user')` 回数超過で 429 + Retry-After | `Middleware/*` |
-| リクエスト | GET + POST + JSON body を統合した型付き取得 `str/int/float/bool/arr/all/only/file`、`validate([...])`、`wantsJson`、`isAjax`、`_method` オーバーライド、信頼プロキシ考慮の `ip()` | `Request` |
+| リクエスト | GET + POST + JSON body を統合した型付き取得 `str/int/float/bool/arr/all/only`、`validate([...])`、`wantsJson`、`isAjax`、`_method` オーバーライド、信頼プロキシ考慮の `ip()` | `Request` |
 | レスポンス | `html/json/redirect/text/file/download/empty`、`->status()->header()->cookie()`。戻り値の自動変換。ステータス行は理由句付きで送る（419 などが Apache で 500 に化けない） | `Response`, `App::normalize` |
 | ビュー | 素の PHP、`extract` された変数、レイアウト自動包み（既定は `View::layout()` で変更可）、`partial()`、`View::share()`、セクション `View::start()/stop()/section()` | `View` |
 | セッション | 遅延開始、HttpOnly/SameSite=Lax/Secure 自動、cookie は basePath 限定、`use_strict_mode`（未知の ID は採用しない）、ログイン・ログアウト・Remember-me 復元時に ID 再生成、opt-in のタイムアウト（`SESSION_IDLE` 無操作 / `SESSION_LIFETIME` ログインから。切れたら中身を捨てて新 ID、`Session::expired()` で判定。Remember-me の cookie があれば自動で再ログインされる）、flash（1 回だけ読める値） | `Session` |
@@ -56,7 +56,8 @@
 | バリデーション | `$r->validate(['email' => 'required\|email'])`（失敗で back() 相当、JSON なら 422）と `Validator::from($r)->rule('email', 'メール')->required()->email()`（チェーン）。判定は共通。ルール: required email url numeric integer date confirmed min max minValue maxValue between regex in + `with(fn)`。日本語文言、`Validator::messages()` で差し替え | `Validator`, `FieldRules`, `ValidationException` |
 | フォーム補助 | `back($errors)` でエラーと入力値を flash → `err()` `old()` `has_err()` で再表示 | helpers |
 | DB | PDO クエリビルダ（where/join/rel/relMany/page/upsert/chunk など）、型付き `Entity`（find/where/save/delete、dirty tracking、リレーション格納）、`Paginated`、SQL ファイルマイグレーション、SQLite/MySQL/PostgreSQL、ネストトランザクション、クエリ観測フック | `washi/db` |
-| エラー処理 | `abort(404)`、`HttpException`、`Db\NotFoundException`→404、`views/_error.{status}.php`→`_error.php`→組み込み画面、`Accept: application/json` なら JSON、デバッグ時はコードプレビュー付き | `App`, `Debug` |
+| アップロード | `$r->file('x')` は `UploadedFile`（選ばれていなければ null）、`$r->files('x')` は `name="x[]"` の複数。`error($maxBytes, ['csv'])` / `imageError($maxBytes, ['jpg', 'png'])` は問題が無ければ null、あれば日本語 1 文（正規のアップロードか・空・大きさ・途中切れ。画像は中身で判定、SVG は不可）。`store($dir, prefix:)` はランダムな名前で保存しファイル名を返す（php・html・svg・js・htaccess などは拒否）。縮小・回転・DB 記録・古いファイルの削除はアプリ（§5 のレシピ） | `UploadedFile`, `Request` |
+| エラー処理 | `abort(404)`、`HttpException`、`Db\NotFoundException`→404、`views/_error.{status}.php`→`_error.php`→組み込み画面、`Accept: application/json` なら JSON、デバッグ時はコードプレビュー付き。送信が `post_max_size` を超えたら（PHP は `$_POST` も `$_FILES` も空にする）ページを動かす前に 413 と上限を返す（CSRF の 419 や「未入力」に化けさせない） | `App`, `Debug` |
 | デバッグ | `APP_DEBUG=true` で HTML 応答の末尾にパネルを注入（ページ遷移で、かつ `</body>` を含む完全な HTML 文書のときだけ、最後の `</body>` の直前に。fetch/XHR/htmx の部分ロードや断片には入れない＝`Sec-Fetch-Mode`・`X-Requested-With`・`HX-Request` と文書構造で判定。`Sec-Fetch-*` は HTTPS と localhost にしか送られないため構造でも判定する）。部分ロードの中身はパネルの対象外。要約行（処理時間・メモリ・ステータス・SQL 数）＋タブ: Route（解決したページ/ルート・params・通った `_access.php`・応答ヘッダ）/ Request / Views（描画テンプレートと時間）/ Queries（同一 SQL の繰り返しを ×N 表示＝N+1 の疑い）/ Session。password・token・_csrf・cookie などは `***` | `Debug` |
 | 設定 | `.env.defaults`（コミットする既定値）を `.env`（環境ごと）が上書き、実環境変数が最優先 + `new App($root, [...])` の配列。ini などは無い | `Env`, `App` |
 | ログ | 日別ファイル（`storage/log/`）または stderr。`Log::exception()` は 1 行を保ったまま ctx JSON にスタックトレースと `previous` 連鎖を記録（深さは `Log::traceLimit()`、0 で無効）。アクセスログは opt-in（`ACCESS_LOG=true`）で `日付-access.log` に 1 リクエスト 1 行（404・405・500 も残る）。書式は `Log::accessFormat(fn(array $e) => '…')` で差し替え。古い日のファイルは `LOG_DAYS` / `ACCESS_LOG_DAYS` で削除 | `Log` |
@@ -284,6 +285,23 @@ Washi\Auth::remember(fn(string $token) => User::first('remember_hash', hash('sha
 // pages/login.post.php:  Washi\Auth::login($u, remember: $r->bool('remember'));
 ```
 
+**ファイルを受け取る**: `$r->file()` は `UploadedFile`。判定と保存は Washi、縮小・DB への記録・古いファイルの削除はアプリ
+```php
+// 画像（公開フォルダに置いて <img> で出す）。拡張子は中身から決まり、名前はランダム
+$f = $r->file('banner');
+if ($f && ($e = $f->imageError(2 << 20)) !== null) return back(['banner' => $e]);   // JPEG・PNG・GIF・WebP、2MB まで
+if ($f) $course->banner_file = $f->store(app()->path('public', 'uploads', 'banner'), prefix: "c{$course->id}-");
+
+// 取り込み（保存せず一時ファイルを読む）
+$f = $r->file('csv');
+if (!$f || ($e = $f->error(5 << 20, ['csv', 'xlsx'])) !== null) return back(['csv' => $e ?? 'ファイルを選んでください。']);
+Import::run($f->path);
+```
+- 拡張子の指定（`error(..., ['csv'])`）は送られた名前で見るだけなので、中身は読み込む側で確かめる
+- 文言は `Washi\UploadedFile::messages(['too_large' => ...])` でアプリ全体を差し替え（キー: too_large partial server invalid empty extension image）
+- `store()` は失敗すると `RuntimeException`（権限など利用者には直せない理由）。捕まえて `Log::error()` し、画面には一般的な文言を出す
+- 送信全体が `post_max_size` を超えたときは、ページに届く前に 413 になる（§2 エラー処理）
+
 **JSON API**
 ```php
 // pages/api/items.php            GET  /api/items?page=2  → Paginated envelope
@@ -404,6 +422,7 @@ $ok = Washi\Mail\Mail::make()->from('info@example.jp', '事務局')->to($email)-
 | `abs_url($path, $query=[])` | string | スキーム + ホスト付き（`APP_URL` 優先）。メール本文・QR など外に出す URL 用 |
 | `asset($path)` | string | 公開ディレクトリのファイルの URL。更新時刻を `?v=` に付ける（キャッシュ対策）。CSS・JS・画像は `url()` ではなくこれ |
 | `h($v)` | string | HTML エスケープ（ENT_QUOTES, UTF-8） |
+| `js($v)` | string | `<script>` 内に値を書く（`const rows = <?= js($rows) ?>;`）。`< > & ' "` を `\u` 形式にして `</script>` で閉じさせない。素の `json_encode()` は閉じる。属性値には `h(js($v))` |
 | `checked/selected/disabled($bool)` / `options($list, $sel)` | string | HTML 属性の出力 |
 | `env($k, $d)` / `app()` | | |
 | `client_ip()` / `ip_allowed($ip=null)` | string / bool | 送信元 IP（`trusted_proxies` 考慮）/ whitelist.txt に載っているか（一覧が空なら true） |
@@ -506,6 +525,7 @@ DB 層がログやトレースを必要とする場合は `Db::listen(fn($sql, $
 | `IpAllowlist.php` | whitelist.txt の読み込みと IP/CIDR 照合（`IpAllowlist::matches` が唯一の判定箇所）。`RequireIp` と `ip_allowed()` はここを呼ぶだけ |
 | `Validator.php` / `FieldRules.php` | 入力・エラー・back() を持つ Validator と、1 フィールドのルールと判定（FieldRules::check が唯一の判定箇所）。`ValidationException` は App が back() / 422 に変える |
 | `RateLimiter.php` `RateLimitStore.php` `FileRateLimitStore.php` | 回数制限。判定は RateLimiter、保存は RateLimitStore（既定はファイル + flock）。`Middleware/Throttle` は RateLimiter を呼ぶだけ |
+| `UploadedFile.php` | 送られた 1 ファイル。判定（`check()` が唯一の判定箇所）と保存。`$_FILES` の形を知っているのはここと `Request::file()/files()` だけ |
 | `Health.php` | `/_health` の中身（ログ集計・DB・`Health::check()` の実行・status の判定）。認証と 404 は App（`healthResponse`）。ログは `Log::parse()` で読み、自前で書式を持たない |
 | `Middleware/*` | それぞれ 1 クラス 1 責務。`#[\Attribute]` 付きなので closure に付けられる |
 
@@ -562,3 +582,4 @@ DB 層がログやトレースを必要とする場合は `Db::listen(fn($sql, $
 | IP 許可リストは無い・空なら制限なし（fail-open）。ミドルウェアは 403 だけ、ログイン時に弾くのは `ip_allowed()` でアプリが書く | `_access.php` を `.` 始まりにしなかったのは消えると黙って全公開になるからだが、許可リストは逆で、fail-closed だと一覧を置く前の初回デプロイや書き損じで全員が締め出され、サーバーに入れない限り直せない。一覧は環境ごとの値でデプロイから外すので「コードだけ先に入れ、許可が出たら一覧を置く」運用にもなる。書式は PHP 5 系の旧システム（既存システムの `common/ipguard.php`）と同じにして、運用を揃える。弾き方（403 か、ログイン画面にメッセージ）は画面ごとに違うので、FW は判定と 403 だけを持つ。検証は `tests/ip_allowlist.php` と smoke.sh の `ip:` |
 | 回数制限の保存先は既定でファイル、DB などは `RateLimitStore` を実装して差し替え（FW は DB に依存しない） | DB を既定にするとテーブル作成（マイグレーション）が前提になり、`->throttle()` を 1 行足すだけでは動かない。ファイルなら設定ゼロで動く。既存アプリはどれもサーバー 1 台で、セッションも PHP 標準のファイルのままにしたのと同じ割り切り。差し替え口（3 メソッド）だけ用意して、`->throttle()` と 429 応答は保存先に関係なく使えるようにした。ミドルウェアはハンドラの前に動くので成否を知らず、全リクエストを数える。失敗だけ数えるのは RateLimiter を直接呼ぶ。429 の Retry-After を付けるため `HttpException` に任意のヘッダを持たせた。検証は `tests/rate_limiter.php`（flock の取りこぼしを 8 プロセス並列で確認）と smoke.sh の `throttle:` |
 | 状態確認は FW 組み込みの `/_health`（トークン + 任意の IP、合わなければ 404）。ログは `Log::parse()` で読み、読めない行は warn。警告ログでは status を変えない | 複数アプリのエラーログを毎日ログインして見る手間を、1 か所からの巡回で減らすため。各アプリにページを書かせると形がそろわないので FW が持つ（`.env` 1 行で有効、既定は無効）。pages は `_` 始まりを拒否するのでアプリの URL と衝突しない。メンテナンス中・ミドルウェアより前に答えるのは、ログインや DB の状態に左右されずに状態を返すため。トークンは `Authorization` ではなく `X-Health-Token`（さくらの CGI は Authorization を落とす）。URL に載せると Apache のログ・履歴に残るので既定は受けず、ブラウザで見たいときだけ `HEALTH_TOKEN_QUERY=true` で opt-in（Washi 側のアクセスログでは伏せる）。書式の読み取りを `Log` の `write()` の隣に置き、往復をテストする。それでも読めなくなったら「0 件で正常」と黙らず `unparsed` で warn にする。ログのフォルダに書き込めない（権限・容量）ときも、エラーが残らず 0 件に見えるので `log.writable: false` で error にする。`tz` は巡回側が自分と時差が違うと気付けるように返す（`since` や時刻はタイムゾーン無しの文字列のため）。そのために `write()` はメッセージの改行を `\n` にして 1 エントリ 1 行を保証した。403 / 404 などの警告は日常的に出るので件数だけ返し、判断は集約側（`fp` で初出を見る）に任せる。メッセージは数字・メール等を伏せ、ctx は返さない。SQLite のファイルが無いアプリで DB を確かめるとファイルが作られるので none にする。検証は `tests/health.php` と smoke.sh の `health:` |
+| アップロードの判定と保存は本体の `UploadedFile`（`$r->file()` の戻り）。縮小・回転・DB 記録はアプリ。互換のための配列アクセスは持たない | 2 つのアプリ（reserv のバナー、salon-flyer の写真）が同じ確認（正規のアップロードか・大きさ・中身の形式・ランダムな名前）を自前で書いており、kunrenshien は「大きすぎる」を「選んでください」と表示していた。危険物（公開フォルダへの .php 保存、拡張子での画像判定）なので本体に置く。Packagist 公開前で利用者が手元の 3 アプリだけのため、入口を 2 つにせず戻り値を変えてアプリ側を直した |
