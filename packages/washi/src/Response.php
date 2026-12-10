@@ -11,6 +11,7 @@ use Washi\Db\Paginated;
  *   Response::html('<p>hi</p>')            Response::json($data, 201)
  *   Response::redirect('/path')            Response::text('plain')
  *   Response::file('/abs/path', 'name.pdf') Response::download($content, 'name.csv')
+ *   Response::stream(fn() => ..., 'name.csv')   書きながら送る（大きな CSV など）
  *   Response::empty(204)
  * Chain `->status(404)->header('X-Foo', 'bar')`.
  */
@@ -33,6 +34,7 @@ class Response
     private array $headers = [];
     private ?string $filePath = null;
     private bool $deleteFileAfterSend = false;
+    private ?\Closure $streamer = null;
     /** @var list<array{0:string,1:string,2:array}> */
     private array $pendingCookies = [];
 
@@ -107,6 +109,29 @@ class Response
         return (new self($content, 200, ['Content-Type' => $mime ?? self::mimeByExt($filename)]))->attachment($filename);
     }
 
+    /**
+     * 書きながら送る（DB の数万行を CSV にするなど）。全体をメモリに載せない。$write は echo か php://output へ書く:
+     *     return Response::stream(function () {
+     *         $out = fopen('php://output', 'w');
+     *         fwrite($out, "\xEF\xBB\xBF");                         // Excel 用の BOM
+     *         Item::query()->orderBy('id')->chunk(1000, function ($rows) use ($out) {
+     *             foreach ($rows as $i) fputcsv($out, [$i->id, $i->name]);
+     *         });
+     *     }, '一覧.csv');
+     * - $downloadName を渡すと添付ファイル（Content-Type は拡張子から、$mime で指定も可）。null ならその場に表示
+     * - 書き始めた後はエラー画面に切り替えられない。途中の例外はログに残してそこで打ち切る（受け取った側は途中までのファイルになる）。
+     *   失敗しうる確認（権限・件数・入力）は stream() を返す前に済ませる
+     * - 書く前にセッションを閉じる（ダウンロード中も同じ利用者の他の画面が待たされない）。実行時間の上限は外す
+     */
+    public static function stream(callable $write, ?string $downloadName = null, ?string $mime = null): self
+    {
+        $type = $mime ?? ($downloadName !== null ? self::mimeByExt($downloadName) : 'application/octet-stream');
+        $r = new self('', 200, ['Content-Type' => $type, 'Cache-Control' => 'no-store', 'X-Accel-Buffering' => 'no']);
+        $r->streamer = \Closure::fromCallable($write);
+        if ($downloadName !== null) $r->attachment($downloadName);
+        return $r;
+    }
+
     // ── fluent ───────────────────────────────────────────────────────────
 
     public function status(int $status): static { $this->status = $status; return $this; }
@@ -147,6 +172,17 @@ class Response
             header("$protocol {$this->status} " . (self::reason($this->status) ?: 'Status'), true, $this->status);
             foreach ($this->headers as $k => $v) header("$k: $v");
             foreach ($this->pendingCookies as [$n, $v, $o]) setcookie($n, $v, $o);
+        }
+        if ($this->streamer !== null) {
+            @set_time_limit(0);
+            while (ob_get_level() > 0 && @ob_end_flush());   // 溜めずにそのまま送る（output_buffering の分も）
+            try {
+                ($this->streamer)();
+            } catch (\Throwable $e) {
+                Log::exception($e, 'Stream aborted');
+            }
+            flush();
+            return;
         }
         if ($this->filePath !== null) {
             readfile($this->filePath);

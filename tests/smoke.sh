@@ -256,7 +256,23 @@ check "session cookie path = basePath" "path=/notes/public/"       "$(curl -s -i
 stop 8573
 
 # post_max_size を超えた送信は PHP が $_POST を空にする。CSRF の 419 に化けさせず 413 と上限を伝える
-serve 8575 "$ROOT/examples/notes" -d post_max_size=4K -d upload_max_filesize=1K -t public public/index.php
+# Response::stream(): 書きながら送る。memory_limit より大きくても全体をメモリに載せない。途中の例外はログに残して打ち切る
+cat > "$P/zz_stream.php" <<'PHP'
+<?php
+return fn(Washi\Request $r) => Washi\Response::stream(function () use ($r) {
+    if ($r->str('boom') !== '') { echo "first\n"; throw new RuntimeException('zz stream boom'); }
+    $line = str_repeat('x', 99) . "\n";
+    for ($i = 0; $i < 400000; $i++) echo $line;   // 40MB
+}, '一覧.csv');
+PHP
+serve 8575 "$ROOT/examples/notes" -d post_max_size=4K -d upload_max_filesize=1K -d memory_limit=32M -t public public/index.php
+B=http://127.0.0.1:8575
+check "stream: 40MB under 32M memory"   "40000000"                     "$(curl -s $B/zz_stream | wc -c | tr -d ' ')"
+check "stream: download headers"        "filename*=UTF-8''%E4%B8%80%E8%A6%A7.csv" "$(curl -s -o /dev/null -D - $B/zz_stream)"
+check "stream: content type from name"  "text/csv"                     "$(curl -s -o /dev/null -D - $B/zz_stream | grep -i "^content-type")"
+check "stream: exception stops output"  "first"                        "$(curl -s "$B/zz_stream?boom=1")"
+check "stream: exception logged"        "zz stream boom"               "$(cat "$ROOT"/examples/notes/storage/log/*.log 2>/dev/null | grep 'Stream aborted' | tail -1)"
+rm -f "$P/zz_stream.php"
 BIG="$(head -c 6000 /dev/zero | tr '\0' 'a')"; B=http://127.0.0.1:8575
 head -c 2000 /dev/zero > "$U/in/big.png"
 check "upload over upload_max_filesize" '"img":"画像は 1KB 以下にしてください。"' "$(curl -s -F "f=@$U/in/big.png" $B/zz_up)"

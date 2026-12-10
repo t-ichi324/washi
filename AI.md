@@ -46,7 +46,7 @@
 | ミドルウェア | `fn(Request, Closure $next)` 形式（`$next()` は常に `Response` を返す）。グローバル `$app->use()`、フォルダ単位 `pages/admin/_access.php`、ハンドラ単位 `->use()`、PHP Attribute `#[RequireAuth]` も可 | `Handler`, `App`, `Middleware/*` |
 | 組み込みミドルウェア | `->auth()` 未ログインをログイン画面へ、`->guest()`、`->roles('admin')`、`->csrf()`、`->ipAllowlist()` whitelist.txt に無い送信元を 403、`->throttle(5, 900, by: 'user')` 回数超過で 429 + Retry-After | `Middleware/*` |
 | リクエスト | GET + POST + JSON body を統合した型付き取得 `str/int/float/bool/arr/all/only`、`validate([...])`、`wantsJson`、`isAjax`、`_method` オーバーライド、信頼プロキシ考慮の `ip()` | `Request` |
-| レスポンス | `html/json/redirect/text/file/download/empty`、`->status()->header()->cookie()`。戻り値の自動変換。ステータス行は理由句付きで送る（419 などが Apache で 500 に化けない） | `Response`, `App::normalize` |
+| レスポンス | `html/json/redirect/text/file/download/empty`、`->status()->header()->cookie()`。戻り値の自動変換。ステータス行は理由句付きで送る（419 などが Apache で 500 に化けない）。大きなファイルは `file($path, '名前.csv')`（ディスクから少しずつ送る）、作りながら送るなら `stream(fn() => ..., '一覧.csv')`（DB の `chunk()` と組み合わせ、全体をメモリに載せない。書き始めた後の例外はログに残して打ち切り） | `Response`, `App::normalize` |
 | ビュー | 素の PHP、`extract` された変数、レイアウト自動包み（既定は `View::layout()` で変更可）、`partial()`、`View::share()`、セクション `View::start()/stop()/section()` | `View` |
 | セッション | 遅延開始、HttpOnly/SameSite=Lax/Secure 自動、cookie は basePath 限定、`use_strict_mode`（未知の ID は採用しない）、ログイン・ログアウト・Remember-me 復元時に ID 再生成、opt-in のタイムアウト（`SESSION_IDLE` 無操作 / `SESSION_LIFETIME` ログインから。切れたら中身を捨てて新 ID、`Session::expired()` で判定。Remember-me の cookie があれば自動で再ログインされる）、flash（1 回だけ読める値） | `Session` |
 | 認証 | `Auth::login($user)` に任意のオブジェクト/配列、`check/user/id/roles/hasRole`、Remember-me（opt-in、§5 のレシピ。cookie は basePath 限定・HTTPS なら Secure） | `Auth` |
@@ -537,7 +537,7 @@ DB 層がログやトレースを必要とする場合は `Db::listen(fn($sql, $
 2. **`Entity::sync()`**: 型付きプロパティから SQLite の CREATE TABLE を生成（試作用）
 3. **`RequireRole` の判定フック**: ロール文字列以外の権限モデル（`can()` 相当）を差し込めるようにする
 4. **Packagist 公開**: `washi/support` `washi/db` `washi/washi`（ベンダー名は 2026-09 時点で空き）
-5. `Response` のストリーミング、Cookie API の整理
+5. Cookie API の整理
 
 ---
 
