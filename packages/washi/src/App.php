@@ -378,7 +378,7 @@ class App
             && (new IpAllowlist($ips))->allows($this->clientIp($request));   // 空の一覧は全員許可
         if (!$ok) return $this->errorResponse(new HttpException(404), $request);
         $this->healthServed = true;
-        return Response::json(Health::report($this, $request->int('hours', 24)))->header('Cache-Control', 'no-store');
+        return Response::json(Health::report($this, $request->int('hours', 24), is_string($request->query['since'] ?? null) ? $request->query['since'] : null))->header('Cache-Control', 'no-store');
     }
 
     /** /_health の ?token= はアクセスログに残さない（IP で弾かれた呼び出しなど、記録される側の行で） */

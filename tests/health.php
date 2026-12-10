@@ -84,6 +84,13 @@ $check('log: grouped + masked',          $log['top'][0]['level'] === 'error' && 
 $check('log: no ctx, no personal data',  !str_contains(json_encode($r, JSON_UNESCAPED_UNICODE), 'taro') && !str_contains(json_encode($r), '/a"'));
 $check('log: 403 kept, fp stable',       $log['top'][1]['message'] === 'HTTP 403: Forbidden' && strlen($log['top'][1]['fp']) === 12
                                          && $log['top'][1]['fp'] === $json($call($make(), $auth))['log']['top'][1]['fp']);
+$sinceOld = date('Y-m-d H:i:s', time() - 31 * 3600);
+$check('since: datetime',                $json($call($make(), $auth, 'GET', '/_health?since=' . rawurlencode($sinceOld)))['log']['error'] === 3);
+$check('since: unix time + echo',        ($r2 = $json($call($make(), $auth, 'GET', '/_health?since=' . (time() - 60))))['log']['error'] === 2
+                                         && abs(strtotime($r2['since']) - (time() - 60)) <= 2);
+$check('since: exclusive (= since out)', $json($call($make(), $auth, 'GET', '/_health?since=' . rawurlencode($now)))['log']['error'] === 0);
+$check('since: capped at 7 days',        abs(strtotime($json($call($make(), $auth, 'GET', '/_health?since=2000-01-01'))['since']) - (time() - 168 * 3600)) <= 2);
+$check('since: unreadable → hours',      $json($call($make(), $auth, 'GET', '/_health?since=xyz'))['log']['error'] === 2);
 $check('log: hours widens window',       $json($call($make(), $auth, 'GET', '/_health?hours=48'))['log']['error'] === 3);
 
 file_put_contents("$root/log/$today.log", "[$now] WARNING: HTTP 404: Not Found\n");

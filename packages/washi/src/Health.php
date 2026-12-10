@@ -13,7 +13,9 @@ use Washi\Db\Db;
  *     HEALTH_TOKEN_QUERY=true               ← 任意。`/_health?token=…` でも受ける（ブラウザで開く用）。URL はサーバーのログや
  *                                              履歴に残るので HEALTH_IPS と組み合わせる。Washi のアクセスログでは token を *** に伏せる
  * トークン・IP・メソッドが合わなければ、存在しない URL と同じ 404 を返す（窓口があることを知らせない）。
- * 認証は App が行い、ここは中身を作るだけ。`?hours=48` で集計期間を変えられる（1〜168、既定 24）。
+ * 認証は App が行い、ここは中身を作るだけ。集計期間は `?hours=48`（1〜168、既定 24）か、
+ * `?since=2026-12-10 10:00:00`（日時か UNIX 時刻。その時刻より後。7 日より前は 7 日前に丸める）。
+ * 巡回する側は、前回の応答の `checked_at` を次の `since` に渡せば、期間が重ならず取りこぼしも無い。
  *
  * 返す JSON（`v` は形式の版。形を変えたら上げる）:
  *     { v, app, status: ok|warn|error, checked_at, since, php, maintenance,
@@ -57,11 +59,14 @@ final class Health
     }
 
     /** `/_health` の中身。認証済みの前提で呼ぶ */
-    public static function report(App $app, int $hours = 24): array
+    /** @param string|null $since 日時か UNIX 時刻。指定があれば $hours より優先。読めなければ $hours を使う */
+    public static function report(App $app, int $hours = 24, ?string $since = null): array
     {
-        $hours = max(1, min(self::MAX_HOURS, $hours));
         $now = time();
-        $since = $now - $hours * 3600;
+        $from = $since !== null && $since !== '' ? (ctype_digit($since) ? (int)$since : strtotime($since)) : false;
+        $since = $from !== false
+            ? max($now - self::MAX_HOURS * 3600, min($now, $from))
+            : $now - max(1, min(self::MAX_HOURS, $hours)) * 3600;
 
         $maintenance = is_file($app->path((string)$app->config('storage', 'storage'), 'maintenance'));
         $log = self::scanLog(date('Y-m-d H:i:s', $since), $now);
@@ -121,12 +126,12 @@ final class Health
                 if ($line === '') continue;
                 $entry = Log::parse($line);
                 if ($entry === null) {
-                    if ($time >= $since) $unparsed++;
+                    if ($time > $since) $unparsed++;
                     continue;
                 }
                 $time = $entry['time'];
                 $level = $entry['level'];
-                if ($time < $since || !isset($counts[$level])) continue;
+                if ($time <= $since || !isset($counts[$level])) continue;   // since ちょうどは前回の期間に入っている
 
                 $counts[$level]++;
                 $message = self::normalize($entry['message']);

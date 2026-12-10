@@ -61,7 +61,7 @@
 | 設定 | `.env.defaults`（コミットする既定値）を `.env`（環境ごと）が上書き、実環境変数が最優先 + `new App($root, [...])` の配列。ini などは無い | `Env`, `App` |
 | ログ | 日別ファイル（`storage/log/`）または stderr。`Log::exception()` は 1 行を保ったまま ctx JSON にスタックトレースと `previous` 連鎖を記録（深さは `Log::traceLimit()`、0 で無効）。アクセスログは opt-in（`ACCESS_LOG=true`）で `日付-access.log` に 1 リクエスト 1 行（404・405・500 も残る）。書式は `Log::accessFormat(fn(array $e) => '…')` で差し替え。古い日のファイルは `LOG_DAYS` / `ACCESS_LOG_DAYS` で削除 | `Log` |
 | メンテナンスモード | `storage/maintenance` を置くと全ページが 503（ファイルの中身があれば画面の文言）。`views/_error.503.php` で画面を変えられる。whitelist.txt に載った送信元だけ通す（一覧が無ければ全員 503） | `App` |
-| 状態確認 | `HEALTH_TOKEN`（16 文字以上）を置くと `GET /_health` が JSON を返す（ヘッダ `X-Health-Token`、任意で `HEALTH_IPS`）。直近 24 時間（`?hours=` で 1〜168）のエラー・警告件数と、同じ種類をまとめた上位 10 件（数字・メール等を伏せた 1 行目と指紋 `fp`）、DB 接続、メンテナンス中か、アプリが `Health::check()` で足した確認。`status` は ok / warn / error。合わなければ普通の 404。メンテナンス中・ミドルウェアより前に答え、アクセスログに残さない | `Health`, `App`, `Log::parse` |
+| 状態確認 | `HEALTH_TOKEN`（16 文字以上）を置くと `GET /_health` が JSON を返す（ヘッダ `X-Health-Token`、任意で `HEALTH_IPS`）。直近 24 時間（`?hours=` で 1〜168、または `?since=日時` でその時刻より後。巡回側は前回の `checked_at` を渡せば重ならない）のエラー・警告件数と、同じ種類をまとめた上位 10 件（数字・メール等を伏せた 1 行目と指紋 `fp`）、DB 接続、メンテナンス中か、アプリが `Health::check()` で足した確認。`status` は ok / warn / error。合わなければ普通の 404。メンテナンス中・ミドルウェアより前に答え、アクセスログに残さない | `Health`, `App`, `Log::parse` |
 | CORS | 既定は無効。`CORS_ORIGINS` に挙げたオリジンの JavaScript に、`CORS_PATHS`（既定 `/api`）配下の応答を読ませる。事前確認（OPTIONS）は自動応答。cookie を伴う呼び出しは許可しない | `App` |
 | 配置 | サブディレクトリ設置（`basePath` 自動検出）、PHP 組み込みサーバー（`return $app->run();` と書くと public/ の実ファイルはサーバーが静的配信する）、Apache/nginx の index.php フォールバック | `Request`, `App` |
 
