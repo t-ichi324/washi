@@ -18,12 +18,12 @@ use Washi\Db\Db;
  * 巡回する側は、前回の応答の `checked_at` を次の `since` に渡せば、期間が重ならず取りこぼしも無い。
  *
  * 返す JSON（`v` は形式の版。形を変えたら上げる）:
- *     { v, app, status: ok|warn|error, checked_at, since, php, maintenance,
+ *     { v, app, status: ok|warn|error, checked_at, tz（+09:00 など。checked_at・since・ログの時刻の時差）, since, php, maintenance,
  *       db: {status: ok|error|none},
- *       log: {error, warning, unparsed, top: [{level, message, count, first, last, fp}]} | null（stderr のとき）,
+ *       log: {error, warning, unparsed, writable, top: [{level, message, count, first, last, fp}]} | null（stderr のとき）,
  *       checks: {名前: {status, …}} }
  *
- * - `status` は全項目のうち最も悪いもの。error: エラーログ・DB 接続失敗・check の error。
+ * - `status` は全項目のうち最も悪いもの。error: エラーログ・ログを書き込めない（`writable: false`）・DB 接続失敗・check の error。
  *   warn: 読めないログ行・メンテナンス中・check の warn。警告ログ（403 / 404 など日常的に出るもの）は件数だけで status は変えない
  * - ログは `Log::parse()` で読む。読めない行は `unparsed` に数えて warn にする（書式が変わっても「0 件で正常」と黙らない）
  * - `message` は同じ種類をまとめるため、メールアドレス・4 桁以上の数字・長い 16 進を伏せた 1 行目だけ。ctx（パスやトレース）は返さない。
@@ -80,6 +80,7 @@ final class Health
         };
         if ($log !== null && $log['error'] > 0) $raise('error');
         if ($log !== null && $log['unparsed'] > 0) $raise('warn');
+        if ($log !== null && !$log['writable']) $raise('error');
         if ($db['status'] === 'error') $raise('error');
         if ($maintenance) $raise('warn');
         foreach ($checks as $c) $raise($c['status']);
@@ -89,6 +90,7 @@ final class Health
             'app'         => Env::get('APP_NAME', '') ?: basename($app->root()),
             'status'      => $status,
             'checked_at'  => date('Y-m-d H:i:s', $now),
+            'tz'          => date('P', $now),
             'since'       => date('Y-m-d H:i:s', $since),
             'php'         => PHP_VERSION,
             'maintenance' => $maintenance,
@@ -145,7 +147,15 @@ final class Health
 
         // エラーを先に、次に件数の多い順、同数なら新しい順
         usort($groups, fn($a, $b) => [$b['level'] === 'error', $b['count'], $b['last']] <=> [$a['level'] === 'error', $a['count'], $a['last']]);
-        return $counts + ['unparsed' => $unparsed, 'top' => array_slice($groups, 0, self::TOP)];
+        return $counts + ['unparsed' => $unparsed, 'writable' => self::writable($dir), 'top' => array_slice($groups, 0, self::TOP)];
+    }
+
+    /** ログを書き込めるか。フォルダがまだ無ければ、作れるか（親に書き込めるか）。書けないとエラーが記録されず「0 件で正常」に見える */
+    private static function writable(string $dir): bool
+    {
+        if (is_dir($dir)) return is_writable($dir);
+        for ($parent = dirname($dir); !is_dir($parent) && $parent !== dirname($parent); $parent = dirname($parent));
+        return is_writable($parent);
     }
 
     /** 既定の接続で SELECT 1。DB を使っていないアプリ（SQLite のファイルが無い）は none で、ファイルも作らない */

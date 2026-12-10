@@ -102,6 +102,13 @@ $check('log: unparsed → warn',           $r['log']['unparsed'] === 1 && $r['st
 unlink("$root/log/$today.log");
 unlink("$root/log/$yest.log");
 $check('log: stderr → null',             $json($call($make(['log' => 'stderr']), $auth))['log'] === null);
+$r = $json($call($make(), $auth));
+$check('log: writable, tz',              $r['log']['writable'] === true && $r['tz'] === date('P') && $r['status'] === 'ok');
+chmod("$root/log", 0555);
+$r = $json($call($make(), $auth));
+chmod("$root/log", 0777);
+$check('log: not writable → error',      $r['log']['writable'] === false && $r['status'] === 'error');
+$check('log: dir not yet made → ok',     $json($call($make(['log' => "$root/log/new/sub"]), $auth))['log']['writable'] === true);
 
 // ── DB ──
 $dbFile = "$root/storage/app.db";
