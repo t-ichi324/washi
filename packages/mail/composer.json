@@ -1,0 +1,8 @@
+{
+    "name": "washi/mail",
+    "description": "Washi mail: plain-text mail over PHP mail() with To/Cc/Bcc/Reply-To, UTF-8 and envelope-from. Usable standalone.",
+    "type": "library",
+    "license": "MIT",
+    "require": { "php": ">=8.1", "ext-mbstring": "*" },
+    "autoload": { "psr-4": { "Washi\\Mail\\": "src/" } }
+}

@@ -1,0 +1,7 @@
+vendor/
+composer.lock
+*.db
+*.db-*
+**/storage/log/
+**/storage/cache/
+.env
