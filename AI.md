@@ -57,7 +57,7 @@
 | フォーム補助 | `back($errors)` でエラーと入力値を flash → `err()` `old()` `has_err()` で再表示 | helpers |
 | DB | PDO クエリビルダ（where/join/rel/relMany/page/upsert/chunk など）、型付き `Entity`（find/where/save/delete、dirty tracking、リレーション格納）、`Paginated`、SQL ファイルマイグレーション、SQLite/MySQL/PostgreSQL、ネストトランザクション、クエリ観測フック | `washi/db` |
 | アップロード | `$r->file('x')` は `UploadedFile`（選ばれていなければ null）、`$r->files('x')` は `name="x[]"` の複数。`error($maxBytes, ['csv'])` / `imageError($maxBytes, ['jpg', 'png'])` は問題が無ければ null、あれば日本語 1 文（正規のアップロードか・空・大きさ・途中切れ。画像は中身で判定、SVG は不可）。`store($dir, prefix:)` はランダムな名前で保存しファイル名を返す（php・html・svg・js・htaccess などは拒否）。縮小・回転・DB 記録・古いファイルの削除はアプリ（§5 のレシピ） | `UploadedFile`, `Request` |
-| エラー処理 | `abort(404)`、`HttpException`、`Db\NotFoundException`→404、`views/_error.{status}.php`→`_error.php`→組み込み画面、`Accept: application/json` なら JSON、デバッグ時はコードプレビュー付き。送信が `post_max_size` を超えたら（PHP は `$_POST` も `$_FILES` も空にする）ページを動かす前に 413 と上限を返す（CSRF の 419 や「未入力」に化けさせない） | `App`, `Debug` |
+| エラー処理 | `abort(404)`、`HttpException`、`Db\NotFoundException`→404、`views/_error.{status}.php`→`_error.php`→組み込み画面、`Accept: application/json` なら JSON、デバッグ時はコードプレビュー付き。フォームの POST が `post_max_size` を超えたら（PHP は `$_POST` も `$_FILES` も空にする）ページを動かす前に 413 と上限を返す（CSRF の 419 や「未入力」に化けさせない）。JSON の POST や PUT・PATCH は本体が残るので対象外 | `App`, `Debug` |
 | デバッグ | `APP_DEBUG=true` で HTML 応答の末尾にパネルを注入（ページ遷移で、かつ `</body>` を含む完全な HTML 文書のときだけ、最後の `</body>` の直前に。fetch/XHR/htmx の部分ロードや断片には入れない＝`Sec-Fetch-Mode`・`X-Requested-With`・`HX-Request` と文書構造で判定。`Sec-Fetch-*` は HTTPS と localhost にしか送られないため構造でも判定する）。部分ロードの中身はパネルの対象外。要約行（処理時間・メモリ・ステータス・SQL 数）＋タブ: Route（解決したページ/ルート・params・通った `_access.php`・応答ヘッダ）/ Request / Views（描画テンプレートと時間）/ Queries（同一 SQL の繰り返しを ×N 表示＝N+1 の疑い）/ Session。password・token・_csrf・cookie などは `***` | `Debug` |
 | 設定 | `.env.defaults`（コミットする既定値）を `.env`（環境ごと）が上書き、実環境変数が最優先 + `new App($root, [...])` の配列。ini などは無い | `Env`, `App` |
 | ログ | 日別ファイル（`storage/log/`）または stderr。`Log::exception()` は 1 行を保ったまま ctx JSON にスタックトレースと `previous` 連鎖を記録（深さは `Log::traceLimit()`、0 で無効）。アクセスログは opt-in（`ACCESS_LOG=true`）で `日付-access.log` に 1 リクエスト 1 行（404・405・500 も残る）。書式は `Log::accessFormat(fn(array $e) => '…')` で差し替え。古い日のファイルは `LOG_DAYS` / `ACCESS_LOG_DAYS` で削除 | `Log` |
@@ -172,7 +172,7 @@ pages/index.{m}.php → pages/index.php                                         
 | `Response` | そのまま |
 | `null` | 204 |
 | string / Stringable | 200 text/html |
-| int | そのステータスで空ボディ |
+| int | 100〜599 ならそのステータスで空ボディ（`return 204;`）。それ以外の数は JSON |
 | `Paginated` | JSON `{data, total, page, per_page, last_page}` |
 | `toArray()` を持つオブジェクト（Collection 等） | JSON（toArray の結果） |
 | array / JsonSerializable（Entity 含む） / その他オブジェクト | JSON |

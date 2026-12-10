@@ -61,7 +61,7 @@ Validator::messages(['required' => ':fieldを入力してください。']);
 
 // ── $request->validate() → ValidationException → App の応答 ──────────
 $app->post('/f', fn(Request $r) => $r->validate(['title' => 'required']) + ['ok' => true]);
-$res = $app->handle(Request::create('POST', '/f', post: ['title' => ''], server: ['HTTP_REFERER' => 'http://h/form']));
+$res = $app->handle(Request::create('POST', '/f', post: ['title' => ''], server: ['HTTP_REFERER' => 'http://h/form', 'HTTP_HOST' => 'h']));
 $check('validate(): failure → back() to referer', $res->getStatus() === 302 && $res->getHeader('Location') === 'http://h/form');
 $res = $app->handle(Request::create('POST', '/f', post: ['title' => ''], server: ['HTTP_ACCEPT' => 'application/json']));
 $body = json_decode($res->getBody(), true);

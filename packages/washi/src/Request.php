@@ -9,7 +9,7 @@ namespace Washi;
  *   $r->input('name')  mixed          $r->str('name')   string (trimmed, arrays collapsed)
  *   $r->int('id')      int            $r->float('x')    float
  *   $r->bool('flag')   bool           $r->arr('tags')   array
- *   $r->all()          array          $r->only([...])   array   $r->file('upload') ?array
+ *   $r->all()          array          $r->only([...])   array   $r->file('upload') ?UploadedFile
  *   $r->validate(['title' => 'required|max:100'])   validated array, or back() with errors (ValidationException)
  * Handlers receive it as the first argument when they declare a `Request` parameter;
  * page code can also call the `request()` helper.

@@ -85,7 +85,7 @@ class Log
         // 1 エントリ 1 行を保つ（parse() で読み戻せるように。ログ偽造の防止にもなる）
         $msg = str_replace(["\r\n", "\r", "\n"], '\n', $msg);
         self::emit(sprintf("[%s] %s: %s%s\n", date('Y-m-d H:i:s'), strtoupper($level), $msg,
-            $ctx ? ' ' . json_encode($ctx, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : ''));
+            $ctx ? ' ' . json_encode($ctx, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR) : ''));
     }
 
     /**

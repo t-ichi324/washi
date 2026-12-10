@@ -91,7 +91,7 @@ class App
             error_reporting(E_ALL);
             ini_set('display_errors', PHP_SAPI === 'cli' ? '1' : '0');
         } else {
-            error_reporting(E_ALL & ~E_DEPRECATED & ~E_STRICT);
+            error_reporting(E_ALL & ~E_DEPRECATED);   // E_STRICT は PHP 8 で使われず、8.4 で非推奨
             ini_set('display_errors', '0');
         }
         ini_set('log_errors', '1');
@@ -222,10 +222,14 @@ class App
     {
         $handler = Handler::make($action);
         $pattern = '/' . trim($pattern, '/');
-        $regex = preg_replace_callback('#\{([a-zA-Z_][a-zA-Z0-9_]*)(?::([^}]+))?\}#', function ($m) {
-            $sub = $m[2] ?? '[^/]+';
-            return '(?P<' . $m[1] . '>' . $sub . ')';
-        }, $pattern);
+        // {name} と {name:正規表現} 以外は文字どおり（/sitemap.xml の . が任意の 1 文字にならないよう quote する）
+        $parts = preg_split('#(\{[a-zA-Z_][a-zA-Z0-9_]*(?::[^}]+)?\})#', $pattern, -1, PREG_SPLIT_DELIM_CAPTURE);
+        $regex = '';
+        foreach ($parts as $i => $part) {
+            if ($i % 2 === 0) { $regex .= preg_quote($part, '#'); continue; }
+            preg_match('#^\{([a-zA-Z_][a-zA-Z0-9_]*)(?::([^}]+))?\}$#', $part, $m);
+            $regex .= '(?P<' . $m[1] . '>' . ($m[2] ?? '[^/]+') . ')';
+        }
         $this->routes[] = ['methods' => array_map('strtoupper', $methods), 'pattern' => $pattern, 'regex' => '#^' . $regex . '/?$#u', 'handler' => $handler];
         return $handler;
     }
@@ -365,11 +369,14 @@ class App
     /**
      * 送信が post_max_size を超えると、PHP は $_POST も $_FILES も空にして渡す。そのままだと CSRF の 419「期限切れ」や
      * 「未入力です」に化けて原因が分からないので、ページを動かす前に 413 にする（画面は views/_error.413.php で変えられる）。
-     * 1 ファイルだけが upload_max_filesize を超えたときは $_POST が残るので対象外（`$r->file()->error()` で分かる）
+     * 1 ファイルだけが upload_max_filesize を超えたときは $_POST が残るので対象外（`$r->file()->error()` で分かる）。
+     * 捨てられるのはフォームの POST だけ。JSON の POST や PUT・PATCH は php://input が残り、これまでどおり受け取れるので対象外
      */
     private function rejectTooLarge(Request $request): void
     {
-        if (!$request->isWrite()) return;
+        if (strtoupper((string)($request->server['REQUEST_METHOD'] ?? '')) !== 'POST') return;   // _method の上書き前の本当のメソッド
+        $type = strtolower((string)($request->server['CONTENT_TYPE'] ?? $request->server['HTTP_CONTENT_TYPE'] ?? ''));
+        if (!str_starts_with($type, 'multipart/form-data') && !str_starts_with($type, 'application/x-www-form-urlencoded')) return;
         $limit = UploadedFile::iniBytes((string)ini_get('post_max_size'));
         $length = (int)($request->server['CONTENT_LENGTH'] ?? $request->server['HTTP_CONTENT_LENGTH'] ?? 0);
         if ($limit <= 0 || $length <= $limit) return;
@@ -503,7 +510,10 @@ class App
         $dir = $this->path($this->config['pages']);
         if (!is_dir($dir)) return [null, [], []];
         $segments = $request->segments();
-        $valid = static fn(string $s) => $s !== '' && $s[0] !== '_' && $s[0] !== '.' && preg_match('/^[A-Za-z0-9_.\-]+$/', $s);
+        // `.post` などメソッド名で終わるセグメントは拒否する。許すと GET /x.post が pages/x.post.php（POST 専用）に当たり、
+        // CSRF の確認（書き込み系のメソッドだけ）を素通りして保存・削除が動く
+        $valid = static fn(string $s) => $s !== '' && $s[0] !== '_' && $s[0] !== '.' && preg_match('/^[A-Za-z0-9_.\-]+$/', $s)
+            && !preg_match('/\.(?:get|head|post|put|patch|delete)$/i', $s);
         $dirs = [$dir];
         foreach ($segments as $s) {
             if (!$valid($s) || !is_dir(end($dirs) . "/$s")) break;

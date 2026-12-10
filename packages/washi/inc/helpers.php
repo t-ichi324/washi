@@ -81,7 +81,7 @@ if (!function_exists('title')) {
 if (!function_exists('h')) {
     function h(string|int|float|bool|null $value): string
     {
-        return htmlspecialchars((string)($value ?? ''), ENT_QUOTES, 'UTF-8');
+        return htmlspecialchars((string)($value ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');   // 不正な UTF-8 で値ごと消えない
     }
 }
 
@@ -93,7 +93,7 @@ if (!function_exists('js')) {
      */
     function js(mixed $value): string
     {
-        return json_encode($value, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return json_encode($value, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 }
 
@@ -135,7 +135,7 @@ if (!function_exists('back')) {
     function back(array $errors = [], bool $withInput = true, ?string $to = null): Response
     {
         if ($errors) Session::flash('_errors', $errors);
-        if ($withInput) Session::flash('_old', request()->all());
+        if ($withInput) Session::flash('_old', Security::oldInput(request()->all()));   // パスワードと CSRF トークンは残さない
         if ($to !== null) return redirect($to);
         $ref = request()->referer();
         return Response::redirect($ref !== null && App::current()->isLocalUrl($ref) ? $ref : url('/'));

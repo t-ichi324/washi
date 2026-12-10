@@ -43,6 +43,18 @@ class Security
         }
     }
 
+    /**
+     * フォームを戻すとき（back()・Validator::back()）にセッションへ残す入力。パスワード（名前に password / passwd を含む項目）と
+     * CSRF トークンは外す＝セッションファイルに平文で残さず、old() で入力欄に戻ることもない
+     */
+    public static function oldInput(array $input): array
+    {
+        foreach (array_keys($input) as $k) {
+            if ($k === self::$tokenName || preg_match('/passw(?:or)?d/i', (string)$k)) unset($input[$k]);
+        }
+        return $input;
+    }
+
     public static function hashPassword(string $password): string
     {
         return password_hash($password, PASSWORD_DEFAULT);

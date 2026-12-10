@@ -81,7 +81,7 @@ class Response
             $result === null                 => self::empty(204),
             is_string($result)               => self::html($result),
             $result instanceof \Stringable   => self::html((string)$result),
-            is_int($result)                  => self::empty($result),
+            is_int($result) && $result >= 100 && $result <= 599 => self::empty($result),   // それ以外の数（件数など）は JSON
             $result instanceof Paginated     => self::json([
                 'data' => $result->toArray(), 'total' => $result->total, 'page' => $result->currentPage,
                 'per_page' => $result->perPage, 'last_page' => $result->lastPage,
@@ -173,9 +173,11 @@ class Response
             foreach ($this->headers as $k => $v) header("$k: $v");
             foreach ($this->pendingCookies as [$n, $v, $o]) setcookie($n, $v, $o);
         }
+        if ($this->streamer !== null || $this->filePath !== null) {
+            while (ob_get_level() > 0 && @ob_end_flush());   // 溜めずにそのまま送る（output_buffering=On だと全体がメモリに載る）
+        }
         if ($this->streamer !== null) {
             @set_time_limit(0);
-            while (ob_get_level() > 0 && @ob_end_flush());   // 溜めずにそのまま送る（output_buffering の分も）
             try {
                 ($this->streamer)();
             } catch (\Throwable $e) {

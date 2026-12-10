@@ -170,6 +170,19 @@ check "back(to:): wins over referer"  "Location: /zz_backto"           "$(curl -
 check "back(to:): errors + old kept"  '指定先エラー</p>|kept'          "$(curl -s -c $J -b $J $B/zz_backto)"
 check "back(to:): external → /"       "Location: /"                    "$(curl -s -i -d 'to=https://evil.example/' $B/zz_backto | grep -i '^Location:' | tr -d '\r')"
 rm -f "$P/zz_backto.php"
+# back() / Validator::back() はパスワードと CSRF トークンをセッションに残さない（old() にも戻らない）。Validator も別ホストの Referer へ戻さない
+cat > "$P/zz_oldpw.php" <<'PHP'
+<?php
+return fn(Washi\Request $r) => match (true) {
+    $r->method === 'GET' => old('name') . '|' . old('password') . '|' . old('new_password_confirmation') . '|' . old('_token'),
+    $r->str('mode') === 'v' => Washi\Validator::from($r)->addError('e', 'name')->back(),
+    default => back(['name' => 'e']),
+};
+PHP
+check "back(): password not kept"      "taro|||"                        "$(curl -s -c $J -b $J -o /dev/null -H "Referer: $B/zz_oldpw" -d 'name=taro&password=p1&new_password_confirmation=p2&_token=t' $B/zz_oldpw; curl -s -c $J -b $J $B/zz_oldpw)"
+check "Validator::back(): password not kept" "jiro|||"                  "$(curl -s -c $J -b $J -o /dev/null -H "Referer: $B/zz_oldpw" -d 'mode=v&name=jiro&password=p1&_token=t' $B/zz_oldpw; curl -s -c $J -b $J $B/zz_oldpw)"
+check "Validator::back(): external referer → /" "Location: /"           "$(curl -s -i -H 'Referer: https://evil.example/x' -d 'mode=v&name=a' $B/zz_oldpw | grep -i '^Location:' | tr -d '\r')"
+rm -f "$P/zz_oldpw.php"
 
 # asset(): 更新時刻の ?v= を付ける。無いファイルと外部 URL はそのまま
 printf '<?php\nreturn fn() => implode(" ", [asset("/css/app.css"), asset("/css/app.css?a=1"), asset("/css/none.css"), asset("https://cdn.example/x.js")]);\n' > "$P/zz_asset.php"
@@ -280,6 +293,7 @@ rm -f "$P/zz_up.php"
 check "post too large → 413"           "413"                         "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d "title=$BIG" $B/notes/new)"
 check "413 tells the limit"            "上限 4KB"                     "$(curl -s -X POST -d "title=$BIG" $B/notes/new)"
 check "413 JSON when Accept json"      '"status":413'                "$(curl -s -H 'Accept: application/json' -X POST -d "title=$BIG" $B/notes/new)"
+check "big JSON post is not 413"        "419"                         "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"t\":\"$BIG\"}" $B/notes/new)"
 check "small post still 419 (no token)" "419"                        "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'title=x' $B/notes/new)"
 stop 8575
 
@@ -317,6 +331,15 @@ done <<< "$QOUT"
 echo
 echo "== washi Request: サブディレクトリ設置"
 ROUT="$(cd "$ROOT" && php tests/request_basepath.php 2>&1)"
+while IFS= read -r line; do
+  case "$line" in
+    "ok "*)   ok   "${line#ok }";;
+    "FAIL "*) fail "${line#FAIL }";;
+  esac
+done <<< "$ROUT"
+
+echo "== washi pages/ 解決: メソッド名で終わる URL・明示ルートの ."
+ROUT="$(cd "$ROOT" && php tests/page_resolve.php 2>&1)"
 while IFS= read -r line; do
   case "$line" in
     "ok "*)   ok   "${line#ok }";;

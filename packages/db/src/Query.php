@@ -20,6 +20,8 @@ use Washi\Db\Paginated;
  */
 class Query
 {
+    private const OPERATORS = ['=', '!=', '<>', '<', '>', '<=', '>=', 'LIKE', 'NOT LIKE', 'ILIKE', 'NOT ILIKE', 'IS', 'IS NOT', 'REGEXP', 'NOT REGEXP', 'GLOB'];
+
     /** where() の省略引数とユーザー値 null を区別するためのセンチネル */
     public const OMITTED = "\0washi.omitted";
 
@@ -190,7 +192,11 @@ class Query
             $op = '=';
         }
 
-        $op = strtoupper(trim((string)$op));
+        $op = strtoupper(preg_replace('/\s+/', ' ', trim((string)$op)));
+        // 演算子は SQL にそのまま入るので、知っているものだけ（並べ替え・絞り込みの入力が混ざっても SQL にならない）
+        if (!in_array($op, self::OPERATORS, true)) {
+            throw new \InvalidArgumentException("where() の演算子が使えません: {$op}（使えるもの: " . implode(' ', self::OPERATORS) . '）');
+        }
 
         // 配列 → IN / NOT IN へ自動変換
         if (is_array($value)) {
@@ -201,7 +207,7 @@ class Query
         }
 
         if ($value === null) {
-            $sql = ($op === '!=' || $op === '<>') ? "{$field} IS NOT NULL" : "{$field} IS NULL";
+            $sql = in_array($op, ['!=', '<>', 'IS NOT'], true) ? "{$field} IS NOT NULL" : "{$field} IS NULL";
             $this->where[] = ['type' => 'raw', 'sql' => $sql];
         } else {
             $placeholder = ':w' . $this->nextPh();
@@ -749,12 +755,12 @@ class Query
      */
     public function insert(array $data): int|string
     {
-        $quotedColumns = array_map(fn($c) => $this->quoteIdentifier($c), array_keys($data));
+        $quotedColumns = array_map(fn($c) => $this->quoteColumn($c), array_keys($data));
         $columns       = implode(', ', $quotedColumns);
         $placeholders  = [];
         $params        = [];
-        foreach ($data as $k => $v) {
-            $ph = ':i_' . preg_replace('/[^A-Za-z0-9_]/', '_', $k);
+        foreach (array_values($data) as $n => $v) {
+            $ph = ':i' . $n;   // 名前から作ると a-b と a_b が同じになり、値が黙って上書きされる
             $placeholders[] = $ph;
             $params[$ph]    = $v;
         }
@@ -774,14 +780,14 @@ class Query
         if (empty($rows)) return 0;
 
         $columns       = array_keys($rows[0]);
-        $quotedColumns = array_map(fn($c) => $this->quoteIdentifier($c), $columns);
+        $quotedColumns = array_map(fn($c) => $this->quoteColumn($c), $columns);
         $allPlaceholders = [];
         $params        = [];
 
-        foreach ($rows as $i => $row) {
+        foreach (array_values($rows) as $i => $row) {
             $rowPh = [];
-            foreach ($columns as $col) {
-                $ph = ':im_' . $i . '_' . preg_replace('/[^A-Za-z0-9_]/', '_', $col);
+            foreach ($columns as $n => $col) {
+                $ph = ':im' . $i . '_' . $n;
                 $rowPh[]   = $ph;
                 $params[$ph] = $row[$col] ?? null;
             }
@@ -805,12 +811,12 @@ class Query
     {
         $driver        = $this->connection->getDriver();
         $columns       = array_keys($data);
-        $quotedColumns = array_map(fn($c) => $this->quoteIdentifier($c), $columns);
+        $quotedColumns = array_map(fn($c) => $this->quoteColumn($c), $columns);
         $params        = [];
         $placeholders  = [];
 
-        foreach ($data as $k => $v) {
-            $ph = ':us_' . preg_replace('/[^A-Za-z0-9_]/', '_', $k);
+        foreach (array_values($data) as $n => $v) {
+            $ph = ':us' . $n;
             $placeholders[] = $ph;
             $params[$ph]    = $v;
         }
@@ -819,7 +825,7 @@ class Query
             $updateSets = [];
             foreach ($columns as $col) {
                 if (!in_array($col, $uniqueKeys, true)) {
-                    $q = $this->quoteIdentifier($col);
+                    $q = $this->quoteColumn($col);
                     $updateSets[] = "{$q} = VALUES({$q})";
                 }
             }
@@ -828,11 +834,11 @@ class Query
                 . ' ON DUPLICATE KEY UPDATE ' . implode(', ', $updateSets);
         } else {
             // SQLite / PostgreSQL
-            $quotedKeys  = array_map(fn($k) => $this->quoteIdentifier($k), $uniqueKeys);
+            $quotedKeys  = array_map(fn($k) => $this->quoteColumn($k), $uniqueKeys);
             $updateSets  = [];
             foreach ($columns as $col) {
                 if (!in_array($col, $uniqueKeys, true)) {
-                    $q = $this->quoteIdentifier($col);
+                    $q = $this->quoteColumn($col);
                     $updateSets[] = "{$q} = excluded.{$q}";
                 }
             }
@@ -855,8 +861,8 @@ class Query
         $sets   = [];
         $params = [];
         foreach ($data as $k => $v) {
-            $ph = ':u_' . preg_replace('/[^A-Za-z0-9_]/', '_', $k);
-            $sets[]     = $this->quoteIdentifier($k) . " = {$ph}";
+            $ph = ':u' . count($sets);
+            $sets[]     = $this->quoteColumn((string)$k) . " = {$ph}";
             $params[$ph] = $v;
         }
         $params = array_merge($params, $this->params);
@@ -1042,6 +1048,17 @@ class Query
                 }
             }
         }
+    }
+
+    /**
+     * 書き込み（insert / update / upsert）の列名。式とみなさず常にクォートする。
+     * quoteIdentifier() は空白や括弧を含む名前を式としてそのまま通すため、`update($r->all())` のように
+     * 入力のキーが混ざると SQL を書き換えられる
+     */
+    protected function quoteColumn(string $column): string
+    {
+        $q = $this->connection->getDriver() === 'mysql' ? '`' : '"';
+        return implode('.', array_map(fn(string $part) => $q . str_replace($q, $q . $q, $part) . $q, explode('.', $column)));
     }
 
     protected function quoteIdentifier(string $identifier): string

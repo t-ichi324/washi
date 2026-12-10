@@ -178,8 +178,9 @@ class Validator
             }
         }
         Session::flash('_errors', $fields);
-        if ($withInput) Session::flash('_old', $this->data);
+        if ($withInput) Session::flash('_old', Security::oldInput($this->data));   // パスワードと CSRF トークンは残さない
         $app = App::current();
-        return Response::redirect($to !== null ? $app->url($to) : ($app->request()->referer() ?: $app->url('/')));
+        $url = $to !== null ? $app->url($to) : ($app->request()->referer() ?: $app->url('/'));
+        return Response::redirect($app->isLocalUrl($url) ? $url : $app->url('/'));   // 別ホストの Referer へは戻さない（back() と同じ）
     }
 }

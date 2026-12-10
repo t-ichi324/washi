@@ -63,4 +63,38 @@ $check('orderBy: tab-joined expr rejected', $threw("id\tDESC,\t(SELECT 1)"));
 $check('orderBy: odd name stays quoted',  str_contains($sqlOf(Db::table('t')->orderBy('id";--')), 'ORDER BY "id"";--" ASC'));
 $check('orderByRaw: passes through',      count($ids(Db::table('t')->orderByRaw('RANDOM()'))) === 3);
 
+// where() の演算子は SQL にそのまま入るので、知っているものだけ通す
+$opThrew = function (string $op): bool {
+    try { Db::table('t')->where('id', $op, 1); return false; } catch (InvalidArgumentException) { return true; }
+};
+$check('where: injected operator rejected', $opThrew('= 1 OR 1=1 --'));
+$check('where: known operators pass',       !$opThrew('>=') && !$opThrew('not like') && !$opThrew('<>'));
+$check('where: IS NOT null → IS NOT NULL',  str_contains($sqlOf(Db::table('t')->where('pub', 'IS NOT', null)), 'pub IS NOT NULL'));
+
+// 書き込みの列名は常にクォート（入力のキーが SQL にならない）。プレースホルダは連番（a-b と a_b が衝突しない）
+$evil = "grp = 'x', pub";
+$wrote = function (callable $fn): bool { try { $fn(); return true; } catch (PDOException) { return false; } };
+$check('update: key with SQL is not injected', !$wrote(fn() => Db::table('t')->where('id', 1)->update([$evil => 9]))
+    && Db::table('t')->where('id', 1)->getValue('grp') === 'a');
+$check('insert: key with SQL is not injected', !$wrote(fn() => Db::table('t')->insert(['id' => 9, $evil => 1])));
+Db::execute('CREATE TABLE u ("a-b" TEXT, a_b TEXT)');
+Db::table('u')->insert(['a-b' => 'dash', 'a_b' => 'under']);
+$row = Db::table('u')->asRaw()->first();
+$check('insert: similar keys keep own values', $row->{'a-b'} === 'dash' && $row->a_b === 'under');
+Db::table('u')->update(['a-b' => 'd2', 'a_b' => 'u2']);
+$row = Db::table('u')->asRaw()->first();
+$check('update: similar keys keep own values', $row->{'a-b'} === 'd2' && $row->a_b === 'u2');
+
+// マイグレーションはファイル単位で適用する。途中の文で失敗したら前半も残さず、直したファイルをそのまま流し直せる
+$mdir = sys_get_temp_dir() . '/washi-mig-' . getmypid();
+@mkdir($mdir);
+file_put_contents("$mdir/001_half.sql", "CREATE TABLE half_a (id INTEGER);\nINSERT INTO no_such_table VALUES (1);");
+$failed = false;
+try { Db::migrate($mdir); } catch (RuntimeException) { $failed = true; }
+$exists = fn(string $t) => (bool)Db::table('sqlite_master')->where('name', $t)->asRaw()->first();
+$check('migrate: failure leaves no half table', $failed && !$exists('half_a'));
+file_put_contents("$mdir/001_half.sql", "CREATE TABLE half_a (id INTEGER);\nCREATE TABLE half_b (id INTEGER PRIMARY KEY);");
+$check('migrate: fixed file runs again', Db::migrate($mdir) === ['001_half.sql'] && $exists('half_a') && $exists('half_b'));
+array_map('unlink', glob("$mdir/*")); @rmdir($mdir);
+
 exit($fail === 0 ? 0 : 1);

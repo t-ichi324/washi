@@ -67,16 +67,33 @@ class Migration {
                         // consume
                     }
                     $stmt->closeCursor();
+                    $this->record($pdo, $name);
                 } else {
-                    $pdo->exec($sql);
+                    // SQLite / PostgreSQL は DDL も取り消せるので、ファイル単位でまとめて適用する。途中の文で失敗しても
+                    // 前半だけが残らない（残ると次の実行で CREATE TABLE が重複して失敗し、手で直すしかなくなる）。
+                    // ファイル自身が BEGIN / COMMIT を書いているなら、入れ子にしないようそのまま流す
+                    $own = (bool)preg_match('/^\s*(BEGIN|COMMIT|END|START\s+TRANSACTION)\b/im', $sql); 
+                    $own = $own || $pdo->inTransaction();   // 呼び出し側のトランザクションの中なら入れ子にしない
+                    if (!$own) $pdo->beginTransaction();
+                    try {
+                        $pdo->exec($sql);
+                        $this->record($pdo, $name);
+                        if (!$own) $pdo->commit();
+                    } catch (\Throwable $e) {
+                        if (!$own && $pdo->inTransaction()) $pdo->rollBack();
+                        throw $e;
+                    }
                 }
-                $insert = $pdo->prepare("INSERT INTO _migrations (name) VALUES (:name)");
-                $insert->execute(['name' => $name]);
                 $executed[] = $name;
             } catch (\Exception $ex) {
                 throw new \RuntimeException("Migration failed: {$name}: " . $ex->getMessage(), 0, $ex);
             }
         }
         return $executed;
+    }
+
+    private function record(\PDO $pdo, string $name): void
+    {
+        $pdo->prepare("INSERT INTO _migrations (name) VALUES (:name)")->execute(['name' => $name]);
     }
 }
