@@ -69,6 +69,8 @@ $opThrew = function (string $op): bool {
 };
 $check('where: injected operator rejected', $opThrew('= 1 OR 1=1 --'));
 $check('where: known operators pass',       !$opThrew('>=') && !$opThrew('not like') && !$opThrew('<>'));
+$check('where: IN / NOT IN with array',      str_contains($sqlOf(Db::table('t')->where('id', 'in', [1, 2])), 'id IN (')
+    && str_contains($sqlOf(Db::table('t')->where('id', 'NOT IN', [1, 2])), 'id NOT IN ('));
 $check('where: IS NOT null → IS NOT NULL',  str_contains($sqlOf(Db::table('t')->where('pub', 'IS NOT', null)), 'pub IS NOT NULL'));
 
 // 書き込みの列名は常にクォート（入力のキーが SQL にならない）。プレースホルダは連番（a-b と a_b が衝突しない）

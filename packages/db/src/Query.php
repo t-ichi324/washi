@@ -20,7 +20,7 @@ use Washi\Db\Paginated;
  */
 class Query
 {
-    private const OPERATORS = ['=', '!=', '<>', '<', '>', '<=', '>=', 'LIKE', 'NOT LIKE', 'ILIKE', 'NOT ILIKE', 'IS', 'IS NOT', 'REGEXP', 'NOT REGEXP', 'GLOB'];
+    private const OPERATORS = ['=', '!=', '<>', '<', '>', '<=', '>=', 'LIKE', 'NOT LIKE', 'ILIKE', 'NOT ILIKE', 'IS', 'IS NOT', 'REGEXP', 'NOT REGEXP', 'GLOB', 'IN', 'NOT IN'];
 
     /** where() の省略引数とユーザー値 null を区別するためのセンチネル */
     public const OMITTED = "\0washi.omitted";
@@ -200,7 +200,7 @@ class Query
 
         // 配列 → IN / NOT IN へ自動変換
         if (is_array($value)) {
-            if ($op === '!=' || $op === '<>') {
+            if ($op === '!=' || $op === '<>' || $op === 'NOT IN') {
                 return $this->whereNotIn($field, $value);
             }
             return $this->whereIn($field, $value);
