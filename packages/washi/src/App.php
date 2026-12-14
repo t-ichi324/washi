@@ -618,6 +618,7 @@ class App
             default                         => 500,
         };
         $message = $status >= 500 && !$this->isDebug() ? HttpException::title($status) : $e->getMessage();
+        Debug::recordError($status, $e);
         if ($status >= 500) Log::exception($e, 'Unhandled');
         elseif ($status !== 404) Log::warning("HTTP $status: " . $e->getMessage(), ['path' => $request->path]);
 
@@ -638,11 +639,12 @@ class App
                     return Response::html(View::page($tpl, ['status' => $status, 'message' => $message, 'exception' => $this->isDebug() ? $e : null, 'title' => "$status " . HttpException::title($status)]), $status);
                 } catch (\Throwable $inner) {
                     Log::exception($inner, 'Error view failed');
+                    Debug::recordError($status, $inner, 'Error view failed');
                     break;
                 }
             }
         }
-        return Response::html(Debug::errorPage($status, $message, $this->isDebug() ? $e : null), $status);
+        return Response::html(Debug::errorPage($status, $message, $this->isDebug() ? $e : null, "{$request->method} {$request->path}"), $status);
     }
 
     // ── wiring ───────────────────────────────────────────────────────────

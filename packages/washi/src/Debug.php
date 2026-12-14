@@ -5,6 +5,9 @@ namespace Washi;
 /**
  * Built-in HTML for the fallback error page and the debug footer panel. No app views involved.
  *
+ * On errors the panel is colored (4xx amber, 5xx red) with a mark in the summary line, and an Error tab
+ * (exception, code preview, trace) is added first and selected.
+ *
  * Panel tabs: Route (page file / explicit route, params, _access.php, response headers), Request, Views,
  * Queries (×N marks the same SQL repeated = N+1 suspect), Session. Data comes from App (queries) and from
  * `Debug::record($kind, $row)` calls in App/View, which are no-ops unless debug + debug_panel are on.
@@ -12,7 +15,7 @@ namespace Washi;
  */
 class Debug
 {
-    public static function errorPage(int $status, string $message, ?\Throwable $e): string
+    public static function errorPage(int $status, string $message, ?\Throwable $e, string $request = ''): string
     {
         $h = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
         $title = "$status " . HttpException::title($status);
@@ -23,10 +26,53 @@ class Debug
             . '<h1>' . $h($title) . '</h1>';
         if ($message !== '' && $message !== HttpException::title($status)) $html .= '<p class="m">' . $h($message) . '</p>';
         if ($e !== null) {
-            $html .= self::codePreview($e->getFile(), $e->getLine());
-            $html .= '<div class="dbg">' . $h(get_class($e) . ': ' . $e->getMessage()) . "\n" . $h($e->getFile() . ':' . $e->getLine()) . "\n\n" . $h($e->getTraceAsString()) . '</div>';
+            $at = self::location($e);
+            if ($at !== null) $html .= self::codePreview($at['file'], $at['line']);
+            $html .= '<div class="dbg">' . $h(get_class($e) . ': ' . $e->getMessage()) . "\n" . $h(self::where($e, $at, $request)) . "\n\n" . $h($e->getTraceAsString()) . '</div>';
         }
         return $html . '</div></body></html>';
+    }
+
+    /**
+     * コードを見せる場所。FW 内で投げた例外（abort()・findOrFail・CSRF など）は、FW に入る直前のアプリ側の呼び出し行を返す。
+     * そういう行が無い（該当ページなしの 404 / 405、CSRF や権限の検査など）4xx は null = コードを出さない。5xx は投げた場所のまま
+     * @return array{file:string,line:int}|null
+     */
+    public static function location(\Throwable $e): ?array
+    {
+        $thrown = ['file' => $e->getFile(), 'line' => $e->getLine()];
+        if (!self::inFramework($thrown['file'])) return $thrown;
+        foreach ($e->getTrace() as $f) {
+            if (!isset($f['file'], $f['line']) || self::inFramework($f['file'])) continue;   // 内部呼び出しと FW 内は飛ばす
+            $class = $f['class'] ?? '';
+            // アプリが「リクエスト処理を進めた」行（run() / handle() / $next()）は原因ではない
+            $passThrough = ($class === App::class && in_array($f['function'], ['run', 'handle'], true))
+                || (str_contains($f['function'], '{closure') && str_starts_with($class ?: $f['function'], 'Washi\\'));
+            if (!$passThrough) return ['file' => $f['file'], 'line' => $f['line']];
+            break;
+        }
+        $status = $e instanceof HttpException ? $e->status : ($e instanceof Db\NotFoundException ? 404 : 500);
+        return $status < 500 ? null : $thrown;
+    }
+
+    private static function inFramework(string $file): bool
+    {
+        static $dirs = null;
+        if ($dirs === null) {
+            $dirs = [dirname(__DIR__) . DIRECTORY_SEPARATOR];
+            if (class_exists(Db\Db::class)) $dirs[] = dirname((string)(new \ReflectionClass(Db\Db::class))->getFileName(), 2) . DIRECTORY_SEPARATOR;
+        }
+        foreach ($dirs as $d) if (str_starts_with($file, $d)) return true;
+        return false;
+    }
+
+    /** 場所の表示。コードを出さないときはリクエスト、呼び出し元を出すときは投げた場所も残す */
+    private static function where(\Throwable $e, ?array $at, string $request): string
+    {
+        $thrown = $e->getFile() . ':' . $e->getLine();
+        if ($at === null) return ($request === '' ? '' : "$request\n") . "thrown at $thrown";
+        $here = $at['file'] . ':' . $at['line'];
+        return $here === $thrown ? $here : "$here\nthrown at $thrown";
     }
 
     public static function codePreview(string $file, int $line, int $radius = 6): string
@@ -65,6 +111,12 @@ class Debug
         if (self::$on) self::$records[$kind][] = $row;
     }
 
+    /** 例外を Error タブ用に積む。previous があれば原因も辿る。パネル無効なら何もしない */
+    public static function recordError(int $status, \Throwable $e, string $note = ''): void
+    {
+        if (self::$on) self::$records['error'][] = ['status' => $status, 'e' => $e, 'note' => $note];
+    }
+
     /**
      * The footer panel: a summary line, then CSS-only tabs (no JS, so an app CSP cannot break it).
      * @param array<int, array{sql:string,params:array,ms:float,connection:string,kind:string}> $queries
@@ -86,6 +138,13 @@ class Debug
             'session' => ['Session', session_status() === PHP_SESSION_ACTIVE ? self::table(self::mask($_SESSION)) : '<p class="wd-dim">(not started)</p>'],
         ];
         $default = $queries ? 'queries' : 'route';
+        $errors = self::$records['error'] ?? [];
+        if ($errors) {
+            $tabs = ['error' => ['Error (' . count($errors) . ')', self::errorTab($errors, "{$request->method} {$request->path}")]] + $tabs;
+            $default = 'error';
+        }
+        // 例外なしで 4xx / 5xx を返した応答も目立たせる
+        $level = $response->getStatus() >= 500 ? 5 : ($response->getStatus() >= 400 ? 4 : ($errors ? 5 : 0));
 
         $css = '#washi-debug{position:fixed;left:0;right:0;bottom:0;z-index:99999;font:12px/1.5 ui-monospace,monospace;background:#0f172a;color:#e2e8f0;border-top:2px solid #38bdf8}'
             . '#washi-debug summary{padding:4px 12px;cursor:pointer;user-select:none}'
@@ -93,13 +152,18 @@ class Debug
             . '#washi-debug nav label{padding:4px 12px;cursor:pointer;color:#94a3b8}#washi-debug section{display:none;height:35vh;overflow:auto;padding:4px 0}'
             . '#washi-debug table{width:100%;border-collapse:collapse}#washi-debug td{padding:2px 12px;vertical-align:top;border-top:1px solid #1e293b;word-break:break-all}'
             . '#washi-debug td.k{color:#38bdf8;white-space:nowrap;width:1%}#washi-debug .wd-dim{color:#94a3b8;padding:2px 12px;margin:0}#washi-debug .wd-warn{color:#fbbf24}'
-            . '#washi-debug pre{margin:0;white-space:pre-wrap;font:inherit}';
+            . '#washi-debug pre{margin:0;white-space:pre-wrap;font:inherit}'
+            . '#washi-debug.wd-e4{border-top-color:#f59e0b}#washi-debug.wd-e4>summary{background:#78350f;color:#fff}'
+            . '#washi-debug.wd-e5{border-top-color:#ef4444}#washi-debug.wd-e5>summary{background:#991b1b;color:#fff}'
+            . '#washi-debug .wd-err{padding:4px 12px;word-break:break-all}#washi-debug .wd-msg{color:#fca5a5;margin:0;white-space:pre-wrap}'
+            . '#washi-debug .code{background:#1e1e1e;color:#d4d4d4;padding:8px 12px;margin:6px 0;overflow:auto}#washi-debug .code div{white-space:pre}'
+            . '#washi-debug .code .ln{color:#858585;display:inline-block;width:3rem;text-align:right;margin-right:1rem}#washi-debug .code .hit{background:#4a151b;color:#fff}';
         foreach (array_keys($tabs) as $id) {
             $css .= "#wd-{$id}:checked~nav label[for=wd-{$id}]{color:#e2e8f0;box-shadow:inset 0 -2px #38bdf8}#wd-{$id}:checked~.wd-{$id}{display:block}";
         }
 
-        $html = '<details id="washi-debug"><style>' . $css . '</style>'
-            . '<summary>washi · ' . sprintf('%.1f ms', $elapsed * 1000) . ' · ' . sprintf('%.1f MB', memory_get_peak_usage() / 1048576)
+        $html = '<details id="washi-debug"' . ($level ? ' class="wd-e' . $level . '"' : '') . '><style>' . $css . '</style>'
+            . '<summary>' . ($level === 5 ? '🔴 ' : ($level === 4 ? '⚠️ ' : '')) . 'washi · ' . sprintf('%.1f ms', $elapsed * 1000) . ' · ' . sprintf('%.1f MB', memory_get_peak_usage() / 1048576)
             . ' · ' . $h($request->method . ' ' . $request->path) . ' → ' . $response->getStatus()
             . ' · ' . count($queries) . ' queries (' . sprintf('%.1f ms', $totalMs) . ')' . ($dups ? ' <span class="wd-warn">' . $dups . ' dup</span>' : '')
             . '</summary><div>';
@@ -109,6 +173,25 @@ class Debug
         $html .= '</nav>';
         foreach ($tabs as $id => [, $body]) $html .= '<section class="wd-' . $id . '">' . $body . '</section>';
         return $html . '</div></details>';
+    }
+
+    /** @param list<array{status:int,e:\Throwable,note:string}> $errors */
+    private static function errorTab(array $errors, string $request): string
+    {
+        $h = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
+        $html = '';
+        foreach ($errors as ['status' => $status, 'e' => $e, 'note' => $note]) {
+            $html .= '<div class="wd-err">';
+            for ($x = $e; $x !== null; $x = $x->getPrevious()) {
+                $label = $x === $e ? $status . ($note === '' ? '' : " $note") : 'caused by';
+                $html .= '<p class="wd-msg">' . $h($label . ' · ' . get_class($x) . ': ' . $x->getMessage()) . '</p>'
+                    . '<pre class="wd-dim" style="padding:0">' . $h(self::where($x, $at = self::location($x), $request)) . '</pre>'
+                    . ($at === null ? '' : self::codePreview($at['file'], $at['line'], 3))
+                    . '<pre>' . $h($x->getTraceAsString()) . '</pre>';
+            }
+            $html .= '</div>';
+        }
+        return $html;
     }
 
     private static function routeTab(?array $route, Response $response): string
