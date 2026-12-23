@@ -62,7 +62,7 @@
 | 設定 | `.env.defaults`（コミットする既定値）を `.env`（環境ごと）が上書き、実環境変数が最優先 + `new App($root, [...])` の配列。ini などは無い | `Env`, `App` |
 | ログ | 日別ファイル（`storage/log/`）または stderr。`Log::exception()` は 1 行を保ったまま ctx JSON にスタックトレースと `previous` 連鎖を記録（深さは `Log::traceLimit()`、0 で無効）。アクセスログは opt-in（`ACCESS_LOG=true`）で `日付-access.log` に 1 リクエスト 1 行（404・405・500 も残る）。書式は `Log::accessFormat(fn(array $e) => '…')` で差し替え。古い日のファイルは `LOG_DAYS` / `ACCESS_LOG_DAYS` で削除 | `Log` |
 | メンテナンスモード | `storage/maintenance` を置くと全ページが 503（ファイルの中身があれば画面の文言）。`views/_error.503.php` で画面を変えられる。whitelist.txt に載った送信元だけ通す（一覧が無ければ全員 503） | `App` |
-| 状態確認 | `HEALTH_TOKEN`（16 文字以上）を置くと `GET /_health` が JSON を返す（ヘッダ `X-Health-Token`、任意で `HEALTH_IPS`。合わなければ普通の 404）。`?since=` より後（既定 24 時間、最大 7 日）のエラー・警告件数と、種類ごとの上位 10 件（数字・メール等を伏せた 1 行目と指紋 `fp`）、DB 接続、メンテナンス中か、ログを書き込めるか、時差、`Health::check()` で足した確認。`status` は ok / warn / error | `Health`, `App`, `Log::parse` |
+| 状態確認 | `HEALTH_TOKEN`（16 文字以上）を置くと `GET /_health` が JSON を返す（ヘッダ `X-Health-Token`、任意で `HEALTH_IPS`。合わなければ普通の 404）。`?since=` より後（既定 24 時間、最大 7 日）のエラー・警告件数と、種類ごとの上位 10 件（数字・メール等を伏せた 1 行目と指紋 `fp`）、DB 接続、メンテナンス中か、ログを書き込めるか、時差、`Health::check()` で足した確認。`status` は ok / warn / error。`HEALTH_LOGS=true` なら `GET /_health/logs` がログ置き場の直下のファイル一覧（名前・大きさ・更新日時）を、`?file=名前&offset=バイト` がその位置から最大 256KB を行単位でそのまま返す（続きは `X-Log-Next`、今の大きさは `X-Log-Size`） | `Health`, `App`, `Log::parse` |
 | CORS | 既定は無効。`CORS_ORIGINS` に挙げたオリジンの JavaScript に、`CORS_PATHS`（既定 `/api`）配下の応答を読ませる。事前確認（OPTIONS）は自動応答。cookie を伴う呼び出しは許可しない | `App` |
 | 配置 | サブディレクトリ設置（`basePath` 自動検出）、PHP 組み込みサーバー（`return $app->run();` と書くと public/ の実ファイルはサーバーが静的配信する）、Apache/nginx の index.php フォールバック | `Request`, `App` |
 
@@ -452,6 +452,7 @@ $ok = Washi\Mail\Mail::make()->from('info@example.jp', '事務局')->to($email)-
 | `access_ignore` | '' | `ACCESS_LOG_IGNORE` | カンマ区切り。URI にその文字列を含むリクエストは記録しない（ログ閲覧画面・死活監視など） |
 | `health_token` | '' | `HEALTH_TOKEN` | 16 文字以上で `GET /_health` を有効化。呼ぶ側はヘッダ `X-Health-Token` で送る（さくら等の CGI は `Authorization` を PHP に渡さないため独自ヘッダ）。空・短いなら無効 |
 | `health_ips` | '' | `HEALTH_IPS` | `/_health` を呼べる IP / CIDR（カンマ区切り）。空なら IP では絞らない |
+| `health_logs` | false | `HEALTH_LOGS` | true で `GET /_health/logs`（ログのファイル一覧と中身）も有効。トークン・IP は `/_health` と同じ。ログの中身（IP・メッセージ全文）が出るので HTTPS と `HEALTH_IPS` を推奨 |
 | `url` | '' | `APP_URL` | `abs_url()` の起点（`https://example.jp/app`）。空ならリクエストの Host から |
 | `trusted_proxies` | '' | `TRUSTED_PROXIES` | 送信元を示すヘッダ（X-Forwarded-For）を信じる中継役の IP / CIDR（カンマ区切り、`*` 可） |
 | `proxy_ip_header` | '' | `PROXY_IP_HEADER` | 中継役が必ず上書きする送信元ヘッダ名（`CF-Connecting-IP`、`X-Real-IP` など）。指定時はこれを優先。`trusted_proxies` に当たる相手のときだけ読む |
@@ -501,7 +502,7 @@ washi/
 ├── tests/validator.php          バリデータ（両方の入口・各ルール・422/back）、old() の既定値、abs_url()
 ├── tests/lib_autoload.php       lib/ の自動読み込み（サブフォルダ・名前空間なし/つき・重複・本番キャッシュ）
 ├── tests/maintenance_cors.php   メンテナンスモード（503・通す IP）と CORS（許可オリジン・事前確認・エラー応答）
-├── tests/health.php             GET /_health（認証・集計・伏せ字・DB・メンテナンス中・Health::check）と Log::write → parse の往復
+├── tests/health.php             GET /_health（認証・集計・伏せ字・DB・メンテナンス中・Health::check）と Log::write → parse の往復、/_health/logs（一覧・行単位の取得・外のファイルを読ませない）
 ├── tests/mail.php               washi/mail（mail() に渡るヘッダー・本文、log ドライバ、不正な宛先の拒否）
 └── tests/ip_allowlist.php       whitelist.txt の照合（IP・CIDR・IPv6・コメント・空なら制限なし）
 ```
@@ -525,7 +526,7 @@ DB 層がログやトレースを必要とする場合は `Db::listen(fn($sql, $
 | `Validator.php` / `FieldRules.php` | 入力・エラー・back() を持つ Validator と、1 フィールドのルールと判定（FieldRules::check が唯一の判定箇所）。`ValidationException` は App が back() / 422 に変える |
 | `RateLimiter.php` `RateLimitStore.php` `FileRateLimitStore.php` | 回数制限。判定は RateLimiter、保存は RateLimitStore（既定はファイル + flock）。`Middleware/Throttle` は RateLimiter を呼ぶだけ |
 | `UploadedFile.php` | 送られた 1 ファイル。判定（`check()` が唯一の判定箇所）と保存。`$_FILES` の形を知っているのはここと `Request::file()/files()` だけ |
-| `Health.php` | `/_health` の中身（ログ集計・DB・`Health::check()` の実行・status の判定）。認証と 404 は App（`healthResponse`）。ログは `Log::parse()` で読み、自前で書式を持たない |
+| `Health.php` | `/_health` の中身（ログ集計・DB・`Health::check()` の実行・status の判定）。認証と 404 は App（`healthResponse`）。ログは `Log::parse()` で読み、自前で書式を持たない。`logFiles` / `logChunk` は `/_health/logs` 用で、ファイル名・書式を見ずにバイト列を返す |
 | `Middleware/*` | それぞれ 1 クラス 1 責務。`#[\Attribute]` 付きなので closure に付けられる |
 
 ---
@@ -580,5 +581,5 @@ DB 層がログやトレースを必要とする場合は `Db::listen(fn($sql, $
 | lib/ はサブフォルダも探し、名前空間なしのクラスはファイル名で引く。同名は例外 | lib/ が 30 クラスを超えると役割別に分けたくなるが、そのためだけに名前空間を付けると pages/・views/ の全ファイルに use が要る（移植したアプリで約 150 ファイル）。フォルダ構成を要求しない方針どおり、分け方はアプリに任せる。同名を先勝ちで読むと、フォルダを足しただけで別のクラスが静かに読まれるので重複は例外にする。対応表は本番だけキャッシュし、ミスや消えたパスで自動的に作り直す（デプロイ手順にキャッシュ削除を増やさない）。検証は `tests/lib_autoload.php` |
 | IP 許可リストは無い・空なら制限なし（fail-open）。ミドルウェアは 403 だけ、ログイン時に弾くのは `ip_allowed()` でアプリが書く | `_access.php` を `.` 始まりにしなかったのは消えると黙って全公開になるからだが、許可リストは逆で、fail-closed だと一覧を置く前の初回デプロイや書き損じで全員が締め出され、サーバーに入れない限り直せない。一覧は環境ごとの値でデプロイから外すので「コードだけ先に入れ、許可が出たら一覧を置く」運用にもなる。書式は PHP 5 系の旧システム（既存システムの `common/ipguard.php`）と同じにして、運用を揃える。弾き方（403 か、ログイン画面にメッセージ）は画面ごとに違うので、FW は判定と 403 だけを持つ。検証は `tests/ip_allowlist.php` と smoke.sh の `ip:` |
 | 回数制限の保存先は既定でファイル、DB などは `RateLimitStore` を実装して差し替え（FW は DB に依存しない） | DB を既定にするとテーブル作成（マイグレーション）が前提になり、`->throttle()` を 1 行足すだけでは動かない。ファイルなら設定ゼロで動く。既存アプリはどれもサーバー 1 台で、セッションも PHP 標準のファイルのままにしたのと同じ割り切り。差し替え口（3 メソッド）だけ用意して、`->throttle()` と 429 応答は保存先に関係なく使えるようにした。ミドルウェアはハンドラの前に動くので成否を知らず、全リクエストを数える。失敗だけ数えるのは RateLimiter を直接呼ぶ。429 の Retry-After を付けるため `HttpException` に任意のヘッダを持たせた。検証は `tests/rate_limiter.php`（flock の取りこぼしを 8 プロセス並列で確認）と smoke.sh の `throttle:` |
-| 状態確認は FW 組み込みの `/_health`（トークン + 任意の IP、合わなければ 404） | 複数アプリのエラーログを 1 か所から巡回するため。各アプリに書かせると形がそろわないので FW が持つ（既定は無効）。ミドルウェア・メンテナンスより前に答え、ログインや DB の状態に左右されない。トークンは `X-Health-Token` のみ（さくらの CGI は `Authorization` を落とす。URL に載せると Apache のログに残るので受けない）。ログは `write()` の隣の `Log::parse()` で読み、往復をテストする。読めない行（`unparsed`）・書き込めないログ（`writable: false`）は「0 件で正常」と黙らないよう warn / error。403 / 404 の警告は件数だけ返し、判断は集約側（`fp`）に任せる。メッセージは伏せ字にし ctx は返さない。期間は `since` だけ（巡回側が前回の `checked_at` を渡す）。見る画面・通知・保存は集約側（washi-mimamori）の仕事で、コアには足さない |
+| 状態確認は FW 組み込みの `/_health`（トークン + 任意の IP、合わなければ 404） | 複数アプリのエラーログを 1 か所から巡回するため。各アプリに書かせると形がそろわないので FW が持つ（既定は無効）。ミドルウェア・メンテナンスより前に答え、ログインや DB の状態に左右されない。トークンは `X-Health-Token` のみ（さくらの CGI は `Authorization` を落とす。URL に載せると Apache のログに残るので受けない）。ログは `write()` の隣の `Log::parse()` で読み、往復をテストする。読めない行（`unparsed`）・書き込めないログ（`writable: false`）は「0 件で正常」と黙らないよう warn / error。403 / 404 の警告は件数だけ返し、判断は集約側（`fp`）に任せる。メッセージは伏せ字にし ctx は返さない。期間は `since` だけ（巡回側が前回の `checked_at` を渡す）。見る画面・通知・保存は集約側（washi-mimamori）の仕事で、コアには足さない。`/_health/logs` は一覧と「何バイト目から」の取得だけ：日付ごと・月ごと・書式はアプリの采配なので名前の付け方も中身も見ない（中身が出るので既定は無効の別スイッチ）。読み解き・検索が要るほど育つなら、コアではなく別ライブラリにする |
 | アップロードの判定と保存は本体の `UploadedFile`（`$r->file()` の戻り）。縮小・回転・DB 記録はアプリ。互換のための配列アクセスは持たない | 2 つのアプリ（reserv のバナー、salon-flyer の写真）が同じ確認（正規のアップロードか・大きさ・中身の形式・ランダムな名前）を自前で書いており、kunrenshien は「大きすぎる」を「選んでください」と表示していた。危険物（公開フォルダへの .php 保存、拡張子での画像判定）なので本体に置く。Packagist 公開前で利用者が手元の 3 アプリだけのため、入口を 2 つにせず戻り値を変えてアプリ側を直した |

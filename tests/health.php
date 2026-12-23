@@ -131,5 +131,36 @@ $check('check: unknown status → error',  $r['checks']['odd']['status'] === 'er
 Health::clearChecks();
 $check('check: cleared',                 $json($call($make(), $auth))['checks'] === []);
 
+// ── GET /_health/logs（ファイル一覧と中身。名前の付け方・書式は見ない） ──
+$logs = fn(App $app, string $q = '', array $h = []) => $call($app, $h + $auth, 'GET', '/_health/logs' . ($q === '' ? '' : "?$q"));
+$on = $make(['health_logs' => true]);
+array_map('unlink', glob("$root/log/*") ?: []);
+file_put_contents("$root/log/access-2026-12.log", "a1\na2\npart");
+file_put_contents("$root/log/.hidden", 'x');
+@mkdir("$root/log/sub");
+@symlink("$root/storage", "$root/log/link");
+file_put_contents("$root/secret.txt", 'secret');
+$check('logs: off by default',           $logs($make())->getStatus() === 404);
+$check('logs: needs token',              $call($on, [], 'GET', '/_health/logs')->getStatus() === 404);
+$res = $logs($on);
+$names = array_column($json($res)['files'] ?? [], 'name');
+$check('logs: list',                     $res->getStatus() === 200 && in_array('access-2026-12.log', $names, true) && $res->getHeader('Cache-Control') === 'no-store');
+$check('logs: list skips dot/dir/link',  !array_intersect(['.hidden', 'sub', 'link', '.', '..'], $names));
+$res = $logs($on, 'file=access-2026-12.log');
+$check('logs: whole lines only',         $res->getStatus() === 200 && $res->getBody() === "a1\na2\n" && $res->getHeader('X-Log-Next') === '6' && $res->getHeader('X-Log-Size') === '10');
+$check('logs: offset continues',         $logs($on, 'file=access-2026-12.log&offset=3')->getBody() === "a2\n");
+file_put_contents("$root/log/access-2026-12.log", "ial\n", FILE_APPEND);
+$res = $logs($on, 'file=access-2026-12.log&offset=6');
+$check('logs: finished line later',      $res->getBody() === "partial\n" && $res->getHeader('X-Log-Next') === '14');
+$check('logs: offset past end clamped',  $logs($on, 'file=access-2026-12.log&offset=999')->getHeader('X-Log-Next') === '14');
+file_put_contents("$root/log/big.log", str_repeat('x', Health::LOG_CHUNK + 10));
+$check('logs: long line cut at limit',   strlen($logs($on, 'file=big.log')->getBody()) === Health::LOG_CHUNK);
+foreach (['../secret.txt', '.hidden', 'link', 'sub', 'none.log', 'a/b.log'] as $bad) {
+    $check("logs: refuse $bad",          $logs($on, 'file=' . rawurlencode($bad))->getStatus() === 404);
+}
+$check('logs: bad offset → 404',         $logs($on, 'file=big.log&offset=-1')->getStatus() === 404);
+$check('logs: health still works',       $call($on, $auth)->getStatus() === 200);
+@unlink("$root/log/link"); @rmdir("$root/log/sub"); @unlink("$root/secret.txt"); @unlink("$root/log/.hidden");
+
 array_map('unlink', glob("$root/{storage,log}/*", GLOB_BRACE) ?: []);
 exit($fail ? 1 : 0);

@@ -80,6 +80,7 @@ class App
             'ip_allowlist'   => Env::get('IP_ALLOWLIST', 'whitelist.txt'),   // IpAllowlist の一覧（root 相対か絶対）。無い・空なら制限なし
             'health_token'   => Env::get('HEALTH_TOKEN', ''),   // 16 文字以上で GET /_health を有効化（ヘッダ X-Health-Token）。空なら無効
             'health_ips'     => Env::get('HEALTH_IPS', ''),     // /_health を呼べる IP / CIDR（カンマ区切り）。空なら IP では絞らない
+            'health_logs'    => Env::bool('HEALTH_LOGS', false), // true で GET /_health/logs（ログ置き場のファイル一覧と中身）も有効
             'url'            => Env::get('APP_URL', ''),     // 外に出す絶対 URL の起点（https://example.com/app）。空ならリクエストの Host から作る
             'security_headers' => true,
         ];
@@ -381,20 +382,36 @@ class App
     }
 
     /**
-     * `GET /_health`（Health）。HEALTH_TOKEN が無い・短いなら null（普通に解決させて 404）。
+     * `GET /_health` と `GET /_health/logs`（Health）。HEALTH_TOKEN が無い・短い（logs は HEALTH_LOGS も）なら null（普通に解決させて 404）。
      * トークン（ヘッダ X-Health-Token）・送信元・メソッドのどれかが違えば、存在しない URL と同じ 404 を返す
      */
     private function healthResponse(Request $request): ?Response
     {
         $token = (string)$this->config['health_token'];
-        if ($request->path !== '/_health' || strlen($token) < 16) return null;
+        $logs = $request->path === '/_health/logs';
+        if (!($request->path === '/_health' || $logs && $this->config['health_logs']) || strlen($token) < 16) return null;
         $ips = array_values(array_filter(array_map('trim', explode(',', (string)$this->config['health_ips'])), 'strlen'));
         $ok = $request->method === 'GET'
             && hash_equals($token, (string)$request->header('X-Health-Token'))
             && (new IpAllowlist($ips))->allows($this->clientIp($request));   // 空の一覧は全員許可
         if (!$ok) return $this->errorResponse(new HttpException(404), $request);
+        if ($logs) return $this->healthLogs($request)->header('Cache-Control', 'no-store');
         $since = $request->query['since'] ?? null;
         return Response::json(Health::report($this, is_string($since) ? $since : null))->header('Cache-Control', 'no-store');
+    }
+
+    /** file なしは一覧（JSON）、file ありは中身（そのままのバイト列。続きの位置は X-Log-Next、今の大きさは X-Log-Size） */
+    private function healthLogs(Request $request): Response
+    {
+        $dir = Log::dir();
+        $file = $request->query['file'] ?? null;
+        if ($file === null) return Response::json(['files' => $dir === null ? [] : Health::logFiles($dir)]);
+        $offset = $request->query['offset'] ?? '0';
+        $chunk = $dir !== null && is_string($file) && is_string($offset) && ctype_digit($offset) ? Health::logChunk($dir, $file, (int)$offset) : null;
+        if ($chunk === null) return $this->errorResponse(new HttpException(404), $request);
+        return (new Response($chunk['data'], 200, ['Content-Type' => 'application/octet-stream']))
+            ->header('X-Log-Size', (string)$chunk['size'])
+            ->header('X-Log-Next', (string)$chunk['next']);
     }
 
     /** CORS の応答ヘッダ。無効・対象外のパスなら []。cookie を伴う呼び出し（Allow-Credentials）は許可しない */

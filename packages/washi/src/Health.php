@@ -17,10 +17,14 @@ use Washi\Db\Db;
  *
  * アプリ固有の確認は `Health::check('backup', fn() => ['status' => 'warn', 'hours' => 50])`。
  * 戻り値は配列（`status` 省略で ok。他のキーはそのまま返す）か bool（false で error）。例外は error。
+ *
+ * `HEALTH_LOGS=true` なら `GET /_health/logs` でログ置き場の直下のファイル一覧、`?file=名前&offset=バイト` で中身を
+ * そのまま返す（logFiles / logChunk）。ファイル名の付け方・書式は見ない。読み解き・保存・表示は巡回側の仕事。
  */
 final class Health
 {
     public const VERSION = 1;
+    public const LOG_CHUNK = 262144;   // logChunk が 1 回に返す上限（バイト）
     private const TOP = 10;
     private const DEFAULT_HOURS = 24;
     private const MAX_HOURS = 168;
@@ -81,6 +85,44 @@ final class Health
         $message = (string)preg_replace('/\b[0-9a-f]{16,}\b/i', '<hex>', $message);
         $message = (string)preg_replace('/\d{4,}/', '#', $message);   // 電話番号・ID・日時。403 や行番号は残す
         return mb_strimwidth($message, 0, 200, '…');
+    }
+
+    /** ログ置き場の直下のファイル（名前順）。フォルダ・リンク・ドットで始まるものは出さない */
+    public static function logFiles(string $dir): array
+    {
+        $files = [];
+        foreach (is_dir($dir) ? (scandir($dir) ?: []) : [] as $name) {
+            $path = "$dir/$name";
+            if (!self::logName($name) || !is_file($path) || is_link($path)) continue;
+            $files[] = ['name' => $name, 'size' => filesize($path), 'mtime' => date('Y-m-d H:i:s', filemtime($path))];
+        }
+        return $files;
+    }
+
+    /**
+     * $name の $offset バイト目から最大 LOG_CHUNK バイト。行の途中では切らない（書きかけの最終行は次回）。
+     * 無い・一覧に出ない名前は null。size が前回の next より小さければ、ファイルが作り直されている
+     * @return array{data: string, size: int, next: int}|null
+     */
+    public static function logChunk(string $dir, string $name, int $offset): ?array
+    {
+        $path = "$dir/$name";
+        if (!self::logName($name) || !is_file($path) || is_link($path) || ($fh = @fopen($path, 'rb')) === false) return null;
+        $size = (int)filesize($path);
+        $offset = max(0, min($offset, $size));
+        fseek($fh, $offset);
+        $data = (string)fread($fh, self::LOG_CHUNK);
+        fclose($fh);
+        $cut = strrpos($data, "\n");
+        if ($cut !== false) $data = substr($data, 0, $cut + 1);
+        elseif (strlen($data) < self::LOG_CHUNK) $data = '';   // 改行の無い長すぎる 1 行だけは途中で切って返す
+        return ['data' => $data, 'size' => $size, 'next' => $offset + strlen($data)];
+    }
+
+    /** 直下のファイル名だけ（/ \\ .. 先頭のドットを含まない） */
+    private static function logName(string $name): bool
+    {
+        return preg_match('/\A[\w-][\w.-]*\z/', $name) === 1;
     }
 
     /** 期間内の日付.log を数える。stderr に出しているなら null */
