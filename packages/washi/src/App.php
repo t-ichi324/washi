@@ -42,8 +42,6 @@ class App
     private array $queries = [];
     private float $startedAt;
     private LibAutoloader $libAutoloader;
-    /** このリクエストを /_health が認証つきで答えたか（アクセスログに残さない） */
-    private bool $healthServed = false;
 
     public function __construct(string $root, array $config = [])
     {
@@ -82,7 +80,6 @@ class App
             'ip_allowlist'   => Env::get('IP_ALLOWLIST', 'whitelist.txt'),   // IpAllowlist の一覧（root 相対か絶対）。無い・空なら制限なし
             'health_token'   => Env::get('HEALTH_TOKEN', ''),   // 16 文字以上で GET /_health を有効化（ヘッダ X-Health-Token）。空なら無効
             'health_ips'     => Env::get('HEALTH_IPS', ''),     // /_health を呼べる IP / CIDR（カンマ区切り）。空なら IP では絞らない
-            'health_token_query' => Env::bool('HEALTH_TOKEN_QUERY', false),   // true で ?token= も受ける（ブラウザで開く用。URL はサーバーのログに残る）
             'url'            => Env::get('APP_URL', ''),     // 外に出す絶対 URL の起点（https://example.com/app）。空ならリクエストの Host から作る
             'security_headers' => true,
         ];
@@ -251,7 +248,7 @@ class App
         if ($this->isStaticFileRequest()) return false;
 
         $response = $this->handle($request = $this->request());
-        if (!$this->healthServed) $this->logAccess($request, $response);   // 毎朝の巡回でアクセスログを埋めない
+        $this->logAccess($request, $response);
         $response->send();
         return true;
     }
@@ -272,7 +269,7 @@ class App
             'user'    => $user === null ? null : $clean((string)$user),
             'sid'     => Session::isActive() && session_id() !== '' ? substr(md5(session_id()), 0, 8) : null,
             'method'  => $request->method,
-            'uri'     => $clean($this->maskHealthToken($request, (string)($request->server['REQUEST_URI'] ?? $request->path))),
+            'uri'     => $clean((string)($request->server['REQUEST_URI'] ?? $request->path)),
             'ua'      => $clean($request->userAgent()),
             'referer' => $clean((string)$request->referer()),
         ]);
@@ -313,7 +310,6 @@ class App
     {
         $this->request = $request;
         Debug::enable($this->config['debug'] && $this->config['debug_panel']);   // パネル用の記録をリクエストごとに空にする
-        $this->healthServed = false;
         $cors = $this->corsHeaders($request);
         try {
             if (isset($cors['Access-Control-Allow-Origin']) && $request->method === 'OPTIONS'
@@ -386,28 +382,19 @@ class App
 
     /**
      * `GET /_health`（Health）。HEALTH_TOKEN が無い・短いなら null（普通に解決させて 404）。
-     * トークンはヘッダ X-Health-Token。HEALTH_TOKEN_QUERY=true なら ?token= も（ヘッダが優先）。
-     * トークン・送信元・メソッドのどれかが違えば、存在しない URL と同じ 404 を返す
+     * トークン（ヘッダ X-Health-Token）・送信元・メソッドのどれかが違えば、存在しない URL と同じ 404 を返す
      */
     private function healthResponse(Request $request): ?Response
     {
         $token = (string)$this->config['health_token'];
         if ($request->path !== '/_health' || strlen($token) < 16) return null;
         $ips = array_values(array_filter(array_map('trim', explode(',', (string)$this->config['health_ips'])), 'strlen'));
-        $given = $request->header('X-Health-Token')
-            ?? ($this->config['health_token_query'] && is_string($request->query['token'] ?? null) ? $request->query['token'] : '');
         $ok = $request->method === 'GET'
-            && hash_equals($token, $given)
+            && hash_equals($token, (string)$request->header('X-Health-Token'))
             && (new IpAllowlist($ips))->allows($this->clientIp($request));   // 空の一覧は全員許可
         if (!$ok) return $this->errorResponse(new HttpException(404), $request);
-        $this->healthServed = true;
-        return Response::json(Health::report($this, $request->int('hours', 24), is_string($request->query['since'] ?? null) ? $request->query['since'] : null))->header('Cache-Control', 'no-store');
-    }
-
-    /** /_health の ?token= はアクセスログに残さない（IP で弾かれた呼び出しなど、記録される側の行で） */
-    private function maskHealthToken(Request $request, string $uri): string
-    {
-        return $request->path === '/_health' ? (string)preg_replace('/([?&]token=)[^&#]*/', '$1***', $uri) : $uri;
+        $since = $request->query['since'] ?? null;
+        return Response::json(Health::report($this, is_string($since) ? $since : null))->header('Cache-Control', 'no-store');
     }
 
     /** CORS の応答ヘッダ。無効・対象外のパスなら []。cookie を伴う呼び出し（Allow-Credentials）は許可しない */

@@ -5,41 +5,24 @@ namespace Washi;
 use Washi\Db\Db;
 
 /**
- * 状態確認の窓口 `GET /_health`。複数のアプリを 1 か所から巡回して、エラーの有無を確かめるためのもの。
+ * `GET /_health` の中身。複数のアプリを 1 か所（washi-mimamori など）から巡回して、エラーの有無を確かめるためのもの。
+ * 有効化・認証・404 は App（`healthResponse`）。仕様は AI.md §2「状態確認」、理由は §11。
  *
- * `.env` に `HEALTH_TOKEN`（16 文字以上）を書くと有効になる。無ければ `/_health` は普通の 404。
- *     HEALTH_TOKEN=長いランダム文字列        ← 呼ぶ側はヘッダ `X-Health-Token` で送る
- *     HEALTH_IPS=203.0.113.10               ← 任意。カンマ区切りの IP / CIDR。空なら IP では絞らない
- *     HEALTH_TOKEN_QUERY=true               ← 任意。`/_health?token=…` でも受ける（ブラウザで開く用）。URL はサーバーのログや
- *                                              履歴に残るので HEALTH_IPS と組み合わせる。Washi のアクセスログでは token を *** に伏せる
- * トークン・IP・メソッドが合わなければ、存在しない URL と同じ 404 を返す（窓口があることを知らせない）。
- * 認証は App が行い、ここは中身を作るだけ。集計期間は `?hours=48`（1〜168、既定 24）か、
- * `?since=2026-12-10 10:00:00`（日時か UNIX 時刻。その時刻より後。7 日より前は 7 日前に丸める）。
- * 巡回する側は、前回の応答の `checked_at` を次の `since` に渡せば、期間が重ならず取りこぼしも無い。
+ * 期間は `?since=日時|UNIX 時刻`（その時刻より後。既定・読めなければ直近 24 時間、7 日より前は 7 日前に丸める）。
+ * 巡回側は前回の `checked_at` を次の `since` に渡せば、期間が重ならず取りこぼしも無い。
  *
- * 返す JSON（`v` は形式の版。形を変えたら上げる）:
- *     { v, app, status: ok|warn|error, checked_at, tz（+09:00 など。checked_at・since・ログの時刻の時差）, since, php, maintenance,
- *       db: {status: ok|error|none},
- *       log: {error, warning, unparsed, writable, top: [{level, message, count, first, last, fp}]} | null（stderr のとき）,
+ *     { v, app, status: ok|warn|error, checked_at, tz, since, php, maintenance,
+ *       db: {status: ok|error|none}, log: {error, warning, unparsed, writable, top: [{level, message, count, first, last, fp}]} | null,
  *       checks: {名前: {status, …}} }
  *
- * - `status` は全項目のうち最も悪いもの。error: エラーログ・ログを書き込めない（`writable: false`）・DB 接続失敗・check の error。
- *   warn: 読めないログ行・メンテナンス中・check の warn。警告ログ（403 / 404 など日常的に出るもの）は件数だけで status は変えない
- * - ログは `Log::parse()` で読む。読めない行は `unparsed` に数えて warn にする（書式が変わっても「0 件で正常」と黙らない）
- * - `message` は同じ種類をまとめるため、メールアドレス・4 桁以上の数字・長い 16 進を伏せた 1 行目だけ。ctx（パスやトレース）は返さない。
- *   `fp` はその指紋で、集約側が「初めて見るエラー」を判定するのに使う
- *
- * アプリ固有の確認は `public/index.php`（new App の後）で足す:
- *     Washi\Health::check('backup', function () {
- *         $hours = intdiv(time() - (int)@filemtime(app()->path('storage', 'backup', 'latest.db')), 3600);
- *         return ['status' => $hours > 48 ? 'error' : 'ok', 'hours' => $hours];
- *     });
- * 戻り値は配列（`status` は ok / warn / error、省略で ok。他のキーはそのまま返す）か bool（false で error）。例外は error。
+ * アプリ固有の確認は `Health::check('backup', fn() => ['status' => 'warn', 'hours' => 50])`。
+ * 戻り値は配列（`status` 省略で ok。他のキーはそのまま返す）か bool（false で error）。例外は error。
  */
 final class Health
 {
     public const VERSION = 1;
     private const TOP = 10;
+    private const DEFAULT_HOURS = 24;
     private const MAX_HOURS = 168;
     private const RANK = ['ok' => 0, 'warn' => 1, 'error' => 2];
 
@@ -58,39 +41,30 @@ final class Health
         self::$checks = [];
     }
 
-    /** `/_health` の中身。認証済みの前提で呼ぶ */
-    /** @param string|null $since 日時か UNIX 時刻。指定があれば $hours より優先。読めなければ $hours を使う */
-    public static function report(App $app, int $hours = 24, ?string $since = null): array
+    /** 認証済みの前提で呼ぶ。$since は日時か UNIX 時刻 */
+    public static function report(App $app, ?string $since = null): array
     {
         $now = time();
         $from = $since !== null && $since !== '' ? (ctype_digit($since) ? (int)$since : strtotime($since)) : false;
         $since = $from !== false
             ? max($now - self::MAX_HOURS * 3600, min($now, $from))
-            : $now - max(1, min(self::MAX_HOURS, $hours)) * 3600;
+            : $now - self::DEFAULT_HOURS * 3600;
 
         $maintenance = is_file($app->path((string)$app->config('storage', 'storage'), 'maintenance'));
         $log = self::scanLog(date('Y-m-d H:i:s', $since), $now);
         $db = self::db();
-        $checks = [];
-        foreach (self::$checks as $name => $fn) $checks[$name] = self::runCheck($fn);
+        $checks = array_map(self::runCheck(...), self::$checks);
 
-        $status = 'ok';
-        $raise = function (string $s) use (&$status): void {
-            if (self::RANK[$s] > self::RANK[$status]) $status = $s;
-        };
-        if ($log !== null && $log['error'] > 0) $raise('error');
-        if ($log !== null && $log['unparsed'] > 0) $raise('warn');
-        if ($log !== null && !$log['writable']) $raise('error');
-        if ($db['status'] === 'error') $raise('error');
-        if ($maintenance) $raise('warn');
-        foreach ($checks as $c) $raise($c['status']);
+        // 警告ログ（403 / 404 など日常的に出るもの）は件数だけで status を変えない
+        $ranks = [0, $maintenance ? 1 : 0, $db['status'] === 'error' ? 2 : 0, ...array_map(fn($c) => self::RANK[$c['status']], $checks)];
+        if ($log !== null) $ranks[] = $log['error'] > 0 || !$log['writable'] ? 2 : ($log['unparsed'] > 0 ? 1 : 0);
 
         return [
             'v'           => self::VERSION,
             'app'         => Env::get('APP_NAME', '') ?: basename($app->root()),
-            'status'      => $status,
+            'status'      => array_search(max($ranks), self::RANK, true),
             'checked_at'  => date('Y-m-d H:i:s', $now),
-            'tz'          => date('P', $now),
+            'tz'          => date('P', $now),   // checked_at・since・ログの時刻の時差
             'since'       => date('Y-m-d H:i:s', $since),
             'php'         => PHP_VERSION,
             'maintenance' => $maintenance,

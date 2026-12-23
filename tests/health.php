@@ -53,12 +53,7 @@ $check('shape v1',                       $r['v'] === 1 && $r['status'] === 'ok' 
 $check('other pages untouched',          $call($app, [], 'GET', '/')->getBody() === 'top');
 $check('ip: listed passes',              $call($make(['health_ips' => '192.0.2.0/24, 198.51.100.1']), $auth)->getStatus() === 200);
 $check('ip: other → 404',                $call($make(['health_ips' => '198.51.100.1']), $auth)->getStatus() === 404);
-$check('query: off by default',          $call($app, [], 'GET', "/_health?token=$token")->getStatus() === 404);
-$q = $make(['health_token_query' => true]);
-$check('query: on → 200',                $call($q, [], 'GET', "/_health?token=$token")->getStatus() === 200);
-$check('query: wrong → 404',             $call($q, [], 'GET', '/_health?token=nope')->getStatus() === 404);
-$check('query: header wins',             $call($q, ['HTTP_X_HEALTH_TOKEN' => 'nope'], 'GET', "/_health?token=$token")->getStatus() === 404);
-$check('query: array → 404',             $call($q, [], 'GET', '/_health?token[]=x')->getStatus() === 404);
+$check('query token ignored',          $call($app, [], 'GET', "/_health?token=$token")->getStatus() === 404);
 
 // ── ログの集計 ──
 $today = date('Y-m-d');
@@ -90,8 +85,7 @@ $check('since: unix time + echo',        ($r2 = $json($call($make(), $auth, 'GET
                                          && abs(strtotime($r2['since']) - (time() - 60)) <= 2);
 $check('since: exclusive (= since out)', $json($call($make(), $auth, 'GET', '/_health?since=' . rawurlencode($now)))['log']['error'] === 0);
 $check('since: capped at 7 days',        abs(strtotime($json($call($make(), $auth, 'GET', '/_health?since=2000-01-01'))['since']) - (time() - 168 * 3600)) <= 2);
-$check('since: unreadable → hours',      $json($call($make(), $auth, 'GET', '/_health?since=xyz'))['log']['error'] === 2);
-$check('log: hours widens window',       $json($call($make(), $auth, 'GET', '/_health?hours=48'))['log']['error'] === 3);
+$check('since: unreadable → 24 hours',   $json($call($make(), $auth, 'GET', '/_health?since=xyz'))['log']['error'] === 2);
 
 file_put_contents("$root/log/$today.log", "[$now] WARNING: HTTP 404: Not Found\n");
 $r = $json($call($make(), $auth));

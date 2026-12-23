@@ -476,7 +476,7 @@ while IFS= read -r line; do
     *)        fail "maintenance_cors.php: $line";;
   esac
 done <<< "$MCOUT"
-# GET /_health: 認証・集計・確認の登録（handle 直叩き）と、HTTP 越しのアクセスログ除外
+# GET /_health: 認証・集計・確認の登録（handle 直叩き）と、HTTP 越しの応答・アクセスログ
 echo
 echo "== washi /_health"
 HOUT="$(cd "$ROOT" && php tests/health.php 2>&1)"
@@ -488,16 +488,13 @@ while IFS= read -r line; do
   esac
 done <<< "$HOUT"
 HLOG="$TMP/health-log"; HTOKEN=health-token-0123456789
-HEALTH_TOKEN=$HTOKEN HEALTH_TOKEN_QUERY=true ACCESS_LOG=true LOG_TARGET="$HLOG" serve 8576 "$ROOT/examples/hello" index.php
-RES="$(curl -s -i -H "X-Health-Token: $HTOKEN" http://127.0.0.1:8576/_health)"
+HEALTH_TOKEN=$HTOKEN ACCESS_LOG=true LOG_TARGET="$HLOG" serve 8576 "$ROOT/examples/hello" index.php
+RES="$(curl -s -i -H "X-Health-Token: $HTOKEN" "http://127.0.0.1:8576/_health?since=$(date +%s)")"
 check "health: 200 over HTTP"          '"v":1'                          "$RES"
 curl -s -o /dev/null -H 'X-Health-Token: wrong' http://127.0.0.1:8576/_health
-check "health: ?token= over HTTP"      '"v":1'                          "$(curl -s "http://127.0.0.1:8576/_health?token=$HTOKEN")"
-curl -s -o /dev/null -X POST "http://127.0.0.1:8576/_health?token=$HTOKEN&hours=1"
 HACC="$(cat "$HLOG"/*-access.log 2>/dev/null)"
 check "health: wrong token logged"     "$(printf '\t404\t')"           "$HACC"
-if printf '%s\n' "$HACC" | grep -q "$(printf '\t200\t')"'.*/_health'; then fail "health: served call not logged" "$HACC"; else ok "health: served call not logged"; fi
-check "health: token masked in log"   "token=***&hours=1"              "$HACC"
+check "health: served call logged"     "$(printf '\t200\t')"           "$HACC"
 case "$HACC" in *"$HTOKEN"*) fail "health: token not in log" "$HACC";; *) ok "health: token not in log";; esac
 stop 8576
 
